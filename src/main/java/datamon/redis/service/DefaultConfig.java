@@ -5,26 +5,19 @@ import io.vertx.ext.web.Router;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.JedisPooled;
 import redis.clients.jedis.exceptions.JedisException;
 
 /**
  * HTTP endpoint for /defaultconfig/ that handles GET requests only.
- * Uses Redis connection settings from application.properties via ConfigMapping.
- *
- * Features:
- * - GET-only endpoint with proper HTTP method handling
- * - Redis connection configuration from application.properties
- * - Error handling for connection failures
- * - Redis configuration via CONFIG SET command
- * - Clear, human-readable responses
+ * Diagnostic: reports the currently monitored Redis endpoint (set at runtime
+ * through the dashboard) and verifies keyspace-notification configuration.
  */
 @ApplicationScoped
 public class DefaultConfig {
 
     @Inject
-    private RedisSettings redisSettings;
+    RedisConnectionManager connectionManager;
 
     private static final String REDIS_CONFIG_COMMAND = "notify-keyspace-events";
     private static final String REDIS_CONFIG_VALUE = "nAKE";
@@ -45,20 +38,26 @@ public class DefaultConfig {
         });
     }
 
-    /**
-     * Handles GET requests to /defaultconfig/.
-     *
-     * Process flow:
-     * 1. Validate Redis connection using settings from application.properties
-     * 2. If connection fails, return HTTP 503 Service Unavailable
-     * 3. If connection succeeds, execute CONFIG SET command
-     * 4. Return appropriate response based on operation result
-     */
     private void handleGetRequest(io.vertx.ext.web.RoutingContext context) {
         try {
-            RedisOperationResult result = validateRedisConnectionAndConfigure();
+            RedisConnectionManager.Connection connection = connectionManager.currentOrNull();
+            if (connection == null) {
+                context.response()
+                        .setStatusCode(503)
+                        .putHeader("Content-Type", "text/plain; charset=UTF-8")
+                        .end(String.join("\n",
+                                "Default Configuration Status",
+                                "==========================",
+                                "Redis Connection: ✗ NOT CONFIGURED",
+                                "No Redis endpoint has been set yet.",
+                                "Action Required: Open the dashboard and set one via the Redis Connection dialog "
+                                        + "(POST /api/connection)."));
+                return;
+            }
 
-            String responseBody = buildResponse(result);
+            RedisOperationResult result = validateRedisConnectionAndConfigure(connection);
+
+            String responseBody = buildResponse(connection, result);
             int statusCode = result.isSuccess() ? 200 : 503;
 
             context.response()
@@ -74,16 +73,11 @@ public class DefaultConfig {
         }
     }
 
-    /**
-     * Validates Redis connection and executes configuration command.
-     * Uses connection settings injected from application.properties via ConfigMapping.
-     *
-     * @return Result object containing operation status and details
-     */
-    private RedisOperationResult validateRedisConnectionAndConfigure() {
+    private RedisOperationResult validateRedisConnectionAndConfigure(
+            RedisConnectionManager.Connection connection) {
         try (JedisPooled jedis = new JedisPooled(
-                new HostAndPort(redisSettings.host(), redisSettings.port()),
-                RedisClientConfig.forCommands(redisSettings))) {
+                connection.hostAndPort(),
+                RedisConnectionManager.forCommands(connection))) {
             String pingResponse = jedis.ping();
             if (!"PONG".equals(pingResponse)) {
                 throw new JedisException("Redis ping returned unexpected response: " + pingResponse);
@@ -100,33 +94,23 @@ public class DefaultConfig {
         } catch (JedisException e) {
             return new RedisOperationResult(
                     false,
-                    "Failed to connect to Redis on " + redisSettings.host() + ":" + redisSettings.port() + ": " + e.getMessage(),
+                    "Failed to connect to Redis on " + connection.host() + ":" + connection.port() + ": " + e.getMessage(),
                     null
             );
         }
     }
 
-    /**
-     * Builds appropriate response message based on Redis operation result.
-     */
-    private String buildResponse(RedisOperationResult result) {
-        String authStatus = redisSettings.password()
-                .map(p -> p.trim().isEmpty() ? "none" : null).orElse("none");
-        if (authStatus == null) {
-            authStatus = redisSettings.username()
-                    .map(u -> u.trim().isEmpty() ? "password-only" : "acl (user=" + u.trim() + ")")
-                    .orElse("password-only");
-        }
-
+    private String buildResponse(RedisConnectionManager.Connection connection,
+                                 RedisOperationResult result) {
         if (result.isSuccess()) {
             return String.join("\n",
                     "Default Configuration Status",
                     "==========================",
                     "Redis Connection: ✓ ESTABLISHED",
-                    "Redis Host: " + redisSettings.host(),
-                    "Redis Port: " + redisSettings.port(),
-                    "Redis Auth: " + authStatus,
-                    "Redis Timeout: " + redisSettings.timeoutMs() + "ms",
+                    "Redis Host: " + connection.host(),
+                    "Redis Port: " + connection.port(),
+                    "Redis Auth: " + connection.authMode(),
+                    "Redis Timeout: " + connection.timeoutMs() + "ms",
                     "Configuration Command: CONFIG SET " + REDIS_CONFIG_COMMAND + " " + REDIS_CONFIG_VALUE,
                     "Configuration Response: " + result.getDetails(),
                     "Additional Info: " + result.getMessage()
@@ -137,10 +121,10 @@ public class DefaultConfig {
                 "Default Configuration Status",
                 "==========================",
                 "Redis Connection: ✗ FAILED",
-                "Redis Host: " + redisSettings.host(),
-                "Redis Port: " + redisSettings.port(),
-                "Redis Auth: " + authStatus,
-                "Redis Timeout: " + redisSettings.timeoutMs() + "ms",
+                "Redis Host: " + connection.host(),
+                "Redis Port: " + connection.port(),
+                "Redis Auth: " + connection.authMode(),
+                "Redis Timeout: " + connection.timeoutMs() + "ms",
                 "Error: " + result.getMessage(),
                 "Action Required: Check Redis server status and connection parameters"
         );
@@ -148,7 +132,6 @@ public class DefaultConfig {
 
     /**
      * Helper class to encapsulate Redis operation results.
-     * Provides clear structure for success/failure states and associated messages.
      */
     private static class RedisOperationResult {
         private final boolean success;

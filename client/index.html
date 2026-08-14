@@ -41,7 +41,8 @@
     font-family: var(--font);
     background: var(--bg);
     color: var(--text);
-    min-height: 100vh;
+    height: 100vh;
+    overflow: hidden;   /* the page itself never scrolls — panels scroll internally */
     display: flex;
     flex-direction: column;
   }
@@ -87,29 +88,6 @@
   }
   #topbar .logo .brand-label { color: var(--accent2); font-size: 1rem; }
   .spacer { flex: 1; }
-  #server-input {
-    background: var(--surface2);
-    border: 1px solid var(--border);
-    color: var(--text);
-    padding: 5px 10px;
-    border-radius: var(--radius);
-    font-family: var(--mono);
-    font-size: .82rem;
-    width: 260px;
-  }
-  #server-input:focus { outline: none; border-color: var(--accent); }
-  #connect-btn {
-    padding: 5px 16px;
-    background: var(--accent);
-    color: #fff;
-    border: none;
-    border-radius: var(--radius);
-    cursor: pointer;
-    font-size: .82rem;
-    font-weight: 600;
-    transition: opacity .2s;
-  }
-  #connect-btn:hover { opacity: .85; }
   #ws-status {
     display: flex;
     align-items: center;
@@ -136,7 +114,9 @@
     grid-template-rows: 1fr;
     flex: 1;
     overflow: hidden;
-    height: calc(100vh - 45px);
+    /* height comes from flex:1 within the 100vh body — a fixed calc() breaks
+       whenever the topbar wraps/grows, forcing the whole page to scroll */
+    min-height: 0;
   }
 
   /* ── Panel base ── */
@@ -145,6 +125,7 @@
     display: flex;
     flex-direction: column;
     overflow: hidden;
+    min-height: 0;   /* let grid children shrink so inner panes scroll, not the page */
   }
   .panel:last-child { border-right: none; }
   .panel-header {
@@ -247,6 +228,7 @@
     flex-direction: column;
     overflow: hidden;
     flex: 1;
+    min-height: 0;
   }
   .tabs {
     display: flex;
@@ -266,7 +248,7 @@
   }
   .tab:hover { color: var(--text); }
   .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
-  .tab-content { display: none; flex: 1; overflow: hidden; flex-direction: column; }
+  .tab-content { display: none; flex: 1; overflow: hidden; flex-direction: column; min-height: 0; }
   .tab-content.active { display: flex; }
 
   /* ── Key Viewer ── */
@@ -438,7 +420,7 @@
     text-transform: uppercase;
     letter-spacing: .05em;
   }
-  input[type=text], input[type=number], textarea, select {
+  input[type=text], input[type=number], input[type=password], textarea, select {
     width: 100%;
     background: var(--surface2);
     border: 1px solid var(--border);
@@ -449,7 +431,7 @@
     font-size: .82rem;
     transition: border-color .2s;
   }
-  input[type=text]:focus, input[type=number]:focus, textarea:focus, select:focus {
+  input[type=text]:focus, input[type=number]:focus, input[type=password]:focus, textarea:focus, select:focus {
     outline: none;
     border-color: var(--accent);
   }
@@ -603,6 +585,7 @@
     padding: 6px 8px;
     display: flex;
     flex-direction: column;
+    min-height: 0;
   }
   .event-item {
     display: flex;
@@ -688,6 +671,7 @@
     flex-direction: column;
     flex: 1;
     overflow: hidden;
+    min-height: 0;
   }
   #raw-toolbar {
     display: flex;
@@ -717,6 +701,7 @@
     display: flex;
     flex-direction: column;
     gap: 5px;
+    min-height: 0;
   }
   .raw-entry {
     border: 1px solid var(--border);
@@ -802,6 +787,80 @@
   .jv-key    { color: #4ade80; font-weight:600; }   /* key value    */
   .jv-type   { color: #a78bfa; font-weight:600; }   /* type value   */
 
+  /* ── Connection buttons & modals (backend + Redis) ── */
+  #redis-btn, #backend-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    cursor: pointer;
+    font-size: .78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: border-color .2s;
+  }
+  #redis-btn:hover, #backend-btn:hover { border-color: var(--accent2); }
+  #redis-target, #backend-target { font-family: var(--mono); font-weight: 500; color: var(--text-dim); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  #redis-dot, #backend-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+    transition: background .3s;
+  }
+  #redis-dot.connected, #backend-dot.connected { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  #redis-dot.error, #backend-dot.error { background: var(--red); }
+  #redis-modal-overlay, #backend-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.6);
+    z-index: 500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #redis-modal, #backend-modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    width: 380px;
+    max-width: calc(100vw - 40px);
+    padding: 20px;
+  }
+  #redis-modal h2, #backend-modal h2 {
+    font-size: .95rem;
+    margin-bottom: 4px;
+    color: var(--text);
+  }
+  #redis-modal .modal-sub, #backend-modal .modal-sub {
+    font-size: .75rem;
+    color: var(--text-dim);
+    margin-bottom: 14px;
+    line-height: 1.5;
+  }
+  #redis-modal-error, #backend-modal-error {
+    display: none;
+    font-size: .75rem;
+    color: var(--red);
+    background: rgba(239,68,68,.08);
+    border: 1px solid rgba(239,68,68,.3);
+    border-radius: 6px;
+    padding: 7px 10px;
+    margin-bottom: 10px;
+    word-break: break-word;
+  }
+  #redis-modal .modal-actions, #backend-modal .modal-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    margin-top: 14px;
+  }
+
   /* ── Misc ── */
   .divider { height: 1px; background: var(--border); margin: 4px 0; }
   .refresh-btn {
@@ -839,8 +898,62 @@
     <span id="ws-label">Disconnected</span>
   </div>
   <div class="spacer"></div>
-  <input id="server-input" type="text" value="localhost:8080" placeholder="host:port">
-  <button id="connect-btn" onclick="connectWs()">Connect</button>
+  <button id="backend-btn" onclick="openBackendModal()" title="Quarkus backend this dashboard talks to">
+    <span id="backend-dot"></span>
+    <span>Backend:</span>
+    <span id="backend-target">not set</span>
+  </button>
+  <button id="redis-btn" onclick="openRedisModal()" title="Redis endpoint the backend monitors">
+    <span id="redis-dot"></span>
+    <span>Redis:</span>
+    <span id="redis-target">not connected</span>
+  </button>
+</div>
+
+<!-- Backend Connection Modal -->
+<div id="backend-modal-overlay" style="display:none">
+  <div id="backend-modal">
+    <h2>Quarkus Backend</h2>
+    <div class="modal-sub">IP address / host name and port of the Quarkus backend (the server started with <b>mvn quarkus:dev</b>, default port 8080). The dashboard sends REST calls and opens the live-event WebSocket against it.</div>
+    <div id="backend-modal-error"></div>
+    <div class="form-group">
+      <label>Backend host:port</label>
+      <input type="text" id="backend-host" placeholder="e.g. localhost:8080 or 10.0.0.5:8080">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="backend-cancel-btn" onclick="closeBackendModal()">Cancel</button>
+      <button class="btn btn-primary" id="backend-connect-btn" onclick="submitBackendConnection()">Connect to Backend</button>
+    </div>
+  </div>
+</div>
+
+<!-- Redis Connection Modal -->
+<div id="redis-modal-overlay" style="display:none">
+  <div id="redis-modal">
+    <h2>Redis Connection</h2>
+    <div class="modal-sub">Endpoint the backend will monitor. You can change it at any time — monitoring switches over immediately.</div>
+    <div id="redis-modal-error"></div>
+    <div class="form-group">
+      <label>Host / URL</label>
+      <input type="text" id="redis-host" placeholder="e.g. localhost or redis-12345.cloud.redislabs.com">
+    </div>
+    <div class="form-group">
+      <label>Port</label>
+      <input type="number" id="redis-port" value="6379" min="1" max="65535">
+    </div>
+    <div class="form-group">
+      <label>Username (optional, ACL)</label>
+      <input type="text" id="redis-username" placeholder="leave blank for password-only or no auth">
+    </div>
+    <div class="form-group">
+      <label>Password (optional)</label>
+      <input type="password" id="redis-password" placeholder="leave blank for no auth">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="redis-cancel-btn" onclick="closeRedisModal()">Cancel</button>
+      <button class="btn btn-primary" id="redis-connect-btn" onclick="submitRedisConnection()">Connect to Redis</button>
+    </div>
+  </div>
 </div>
 
 <!-- Main Layout -->
@@ -851,6 +964,8 @@
     <div class="panel-header">
       Keys
       <span style="font-size:.65rem;color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0">max 500</span>
+      <button class="refresh-btn" id="keys-refresh-btn" onclick="loadRecentKeys(500)"
+              title="Fetch the 500 most recently active keys from the Redis database">⟳ 500</button>
       <span class="count-badge" id="key-count">0</span>
     </div>
     <input id="key-search" type="text" placeholder="Search keys…" oninput="filterKeys()">
@@ -1116,16 +1231,59 @@ let sparkTick = 0;
 let sparkIntervalId = null;
 let baseUrl = '';
 
+// ── Backend host state ──────────────────────────────────────────────────────
+// The Quarkus backend host:port, set through the Backend dialog on first start
+// and remembered in localStorage for subsequent visits.
+// (guarded: sandboxed origins throw SecurityError on localStorage access)
+function storageGet(k)    { try { return localStorage.getItem(k); } catch { return null; } }
+function storageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* not persisted */ } }
+let backendHost = storageGet('datamon.backendHost') || '';
+
 // ── Utilities ───────────────────────────────────────────────────────────────
 function getServer() {
-  const raw = document.getElementById('server-input').value.trim();
-  return raw.startsWith('http') ? raw : 'http://' + raw;
+  return 'http://' + backendHost;
 }
 function getWsServer() {
-  const raw = document.getElementById('server-input').value.trim();
-  const host = raw.replace(/^https?:\/\//, '');
   const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
-  return `${proto}://${host}`;
+  return `${proto}://${backendHost}`;
+}
+
+// Turns a low-level fetch failure (the browser's opaque "Failed to fetch")
+// into an actionable diagnosis. A request that fails at this level never got
+// an HTTP response at all, so the cause is environmental.
+function describeNetworkFailure(url) {
+  const causes = [
+    `the Quarkus backend is not running at ${url.replace(/\/api\/.*$/, '')} (start it with "mvn quarkus:dev" and verify with: curl ${url})`,
+    'wrong backend host or port',
+    'a firewall or VPN is blocking the connection'
+  ];
+  if (window.location.protocol === 'file:') {
+    causes.push('this page is opened via file:// — Safari blocks all fetch() calls from file:// pages (use Chrome/Firefox, or serve the page over HTTP)');
+  }
+  if (window.location.protocol === 'https:') {
+    causes.push('this page is served over HTTPS but the backend is plain HTTP — browsers block such mixed-content requests');
+  }
+  return `No HTTP response from ${url} — the request failed before reaching the server. ` +
+         `Possible causes: ${causes.map((c, i) => `(${i + 1}) ${c}`).join('; ')}.`;
+}
+
+// Appends a troubleshooting hint to Redis connection errors reported by the
+// backend, based on well-known Redis error strings.
+function redisErrorHint(message) {
+  const m = (message || '').toLowerCase();
+  if (m.includes('wrongpass'))
+    return ' Hint: Redis rejected the credentials (WRONGPASS) — the password (or username/password pair) is incorrect.';
+  if (m.includes('noauth'))
+    return ' Hint: this Redis requires authentication (NOAUTH) — fill in the password field.';
+  if (m.includes('noperm'))
+    return ' Hint: the ACL user is valid but lacks permissions (NOPERM) — use a user allowed to run PING/CONFIG commands.';
+  if (m.includes('unknownhost') || m.includes('failed to create socket') || m.includes('unresolved'))
+    return ' Hint: the host name could not be resolved or the TCP connection failed — check the Redis host spelling, port, and network/firewall reachability from the BACKEND machine (not this browser).';
+  if (m.includes('timed out') || m.includes('timeout'))
+    return ' Hint: connection timed out — the host resolves but nothing answered on that port; check the port number and firewall rules between the backend machine and Redis.';
+  if (m.includes('connection refused'))
+    return ' Hint: the machine is reachable but nothing is listening on that port — is Redis running, and is the port correct?';
+  return '';
 }
 function toast(msg, type = 'info') {
   const el = document.createElement('div');
@@ -1151,24 +1309,40 @@ function fmtTtl(ttl) {
 }
 async function apiFetch(path, opts = {}) {
   const url = getServer() + path;
-  const res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
+  let res;
+  try {
+    res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  } catch (e) {
+    // fetch() rejected: no HTTP response at all (network / CORS / mixed content)
+    throw new Error(describeNetworkFailure(url));
+  }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
+  if (!res.ok) {
+    const detail = (data && data.error) ? data.error : (text || res.statusText || 'no response body');
+    throw new Error(`Backend responded HTTP ${res.status} to ${opts.method || 'GET'} ${path}: ${detail}`);
+  }
   return data;
 }
 
 // ── WebSocket ────────────────────────────────────────────────────────────────
 function connectWs() {
+  if (!backendHost) { openBackendModal(); return; }
   if (ws) { ws.close(); ws = null; }
   const wsUrl = getWsServer() + '/be2redis';
   setWsStatus('connecting', 'Connecting…');
+  let opened = false;
   ws = new WebSocket(wsUrl);
 
   ws.onopen = () => {
+    opened = true;
     setWsStatus('connected', 'Connected');
     toast('WebSocket connected', 'success');
     if (sparkIntervalId) clearInterval(sparkIntervalId);
     sparkIntervalId = setInterval(tickSparkline, 3000);
+    // Backend is reachable — check which Redis endpoint (if any) it monitors.
+    refreshRedisStatus(true);
   };
 
   // Push raw frames into a queue; a fixed-interval timer drains the queue in
@@ -1181,6 +1355,12 @@ function connectWs() {
     setWsStatus('', 'Disconnected');
     wsConnected = false;
     if (sparkIntervalId) { clearInterval(sparkIntervalId); sparkIntervalId = null; }
+    if (!opened) {
+      // The socket never established: same root causes as a failed fetch.
+      toast(`Live-event WebSocket to ${wsUrl} failed to connect — the backend at ` +
+            `${backendHost} is unreachable (not running, wrong host/port, or blocked ` +
+            `by firewall). Open the Backend dialog to fix the address.`, 'error');
+    }
   };
 }
 
@@ -1190,6 +1370,10 @@ function setWsStatus(state, label) {
   dot.className = state;
   lbl.textContent = label;
   wsConnected = state === 'connected';
+  // Mirror backend reachability on the Backend chip
+  const backendDot = document.getElementById('backend-dot');
+  backendDot.className = state === 'connected' ? 'connected'
+                       : state === 'error' ? 'error' : '';
 }
 
 // ── Batch message processor ──────────────────────────────────────────────────
@@ -1199,6 +1383,7 @@ let _rawQueue    = [];
 let _batchTimer  = null;
 const BATCH_MS   = 80;   // drain interval — ~12 render cycles/sec max
 const MAX_LOG_SHOW = 25; // max new rows added to the Live Events log per batch
+const LOG_MAX    = 1500; // Live Events & Raw tab cap: oldest entries evicted beyond this
 
 function scheduleBatch() {
   if (!_batchTimer) _batchTimer = setTimeout(drainQueue, BATCH_MS);
@@ -1225,6 +1410,13 @@ function drainQueue() {
     if (msg.type === 'connected') {
       // Show the connection banner once in the log
       if (!logPaused) logMsgs.push(msg);
+      continue;
+    }
+    if (msg.type === 'redis-target-changed') {
+      // Monitoring was pointed at a different Redis endpoint (possibly from
+      // another browser tab): reset per-database state and refresh the label.
+      if (!logPaused) logMsgs.push(msg);
+      handleRedisTargetChanged(msg);
       continue;
     }
     if (msg.type !== 'redis-key-event') continue;
@@ -1300,8 +1492,8 @@ function flushToEventLog(msgs) {
   log.appendChild(frag);           // single reflow
   log.scrollTop = log.scrollHeight;
 
-  // Trim oldest entries — keep at most 300 rows
-  while (log.children.length > 300) log.removeChild(log.firstChild);
+  // Trim oldest entries — keep at most LOG_MAX rows
+  while (log.children.length > LOG_MAX) log.removeChild(log.firstChild);
 }
 
 function escHtml(s) {
@@ -1819,7 +2011,7 @@ function updateDashboard() {
 }
 
 // ── Raw Message Log ───────────────────────────────────────────────────────────
-const RAW_BUFFER_MAX = 200;    // ring-buffer size
+const RAW_BUFFER_MAX = LOG_MAX;    // ring-buffer size (oldest evicted first)
 let _rawLog      = [];         // [{ seq, msg, raw, receivedAt }]
 let _rawSeq      = 0;
 let rawAutoScroll = true;
@@ -1949,10 +2141,266 @@ function switchTab(name) {
   if (name === 'dashboard') { updateTypeChart([...keyMap.values()]); updateOpsChart(); renderSparkline(); }
 }
 
-// ── Init ──────────────────────────────────────────────────────────────────────
+// ── Backend Connection management ─────────────────────────────────────────────
+let backendReachable = false;
+
+function setBackendTarget() {
+  document.getElementById('backend-target').textContent = backendHost || 'not set';
+}
+
+function openBackendModal() {
+  document.getElementById('backend-modal-error').style.display = 'none';
+  document.getElementById('backend-host').value = backendHost || 'localhost:8080';
+  document.getElementById('backend-modal-overlay').style.display = 'flex';
+  document.getElementById('backend-host').focus();
+}
+
+function closeBackendModal() {
+  document.getElementById('backend-modal-overlay').style.display = 'none';
+}
+
+async function submitBackendConnection() {
+  const raw    = document.getElementById('backend-host').value.trim()
+                   .replace(/^https?:\/\//, '')   // accept pasted URLs
+                   .replace(/\/+$/, '');          // strip trailing slashes
+  const errBox = document.getElementById('backend-modal-error');
+  const btn    = document.getElementById('backend-connect-btn');
+
+  errBox.style.display = 'none';
+  if (!raw) {
+    errBox.textContent = 'Backend host is required (e.g. localhost:8080).';
+    errBox.style.display = 'block';
+    return;
+  }
+  const candidate = raw.includes(':') ? raw : raw + ':8080';
+
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  // Probe the backend with a real REST call before adopting the address, so a
+  // typo is caught here with a precise error instead of failing silently later.
+  const probeUrl = `http://${candidate}/api/connection`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let res;
+    try {
+      res = await fetch(probeUrl, { signal: controller.signal });
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        throw new Error(`No response from ${probeUrl} within 5 seconds — the host resolves but nothing answered. ` +
+          `Check that the Quarkus backend is running there (mvn quarkus:dev) and that port ${candidate.split(':')[1]} is open.`);
+      }
+      throw new Error(describeNetworkFailure(probeUrl));
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) {
+      throw new Error(`Reached ${candidate}, but it does not look like the DataMon backend: ` +
+        `GET /api/connection returned HTTP ${res.status}. Is another application listening on that port?`);
+    }
+    const status = await res.json();
+
+    // Adopt the verified address
+    backendHost = candidate;
+    backendReachable = true;
+    storageSet('datamon.backendHost', backendHost);
+    setBackendTarget();
+    closeBackendModal();
+    toast(`Connected to backend at ${backendHost}`, 'success');
+    connectWs();
+
+    // Only now that the backend is confirmed reachable: deal with Redis.
+    setRedisTarget(status);
+    if (!status.configured) openRedisModal();
+  } catch (e) {
+    document.getElementById('backend-dot').className = 'error';
+    errBox.textContent = e.message;
+    errBox.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Connect to Backend';
+  }
+}
+
+// ── Redis Connection management ───────────────────────────────────────────────
+let redisConfigured = false;
+let _keysLoadedForTarget = null;   // "host:port" whose initial key load already ran
+
+function setRedisTarget(status) {
+  const dot   = document.getElementById('redis-dot');
+  const label = document.getElementById('redis-target');
+  redisConfigured = !!(status && status.configured);
+  if (redisConfigured) {
+    dot.className = 'connected';
+    label.textContent = `${status.host}:${status.port}`;
+    label.title = `Monitoring ${status.host}:${status.port} (auth: ${status.authMode || 'none'})`;
+    // First time we see this Redis target: preload its 50 most recent keys
+    const target = `${status.host}:${status.port}`;
+    if (_keysLoadedForTarget !== target) {
+      _keysLoadedForTarget = target;
+      loadRecentKeys(50, true);
+    }
+  } else {
+    dot.className = '';
+    label.textContent = 'not connected';
+    label.title = '';
+    _keysLoadedForTarget = null;
+  }
+}
+
+// Fetches the N most recently active keys (OBJECT IDLETIME ranking) from the
+// backend and merges them into the key list. Live WebSocket events always
+// take precedence: a key already present keeps its event-derived info.
+async function loadRecentKeys(limit = 500, silent = false) {
+  if (!redisConfigured) {
+    toast('Cannot load keys: the backend has no Redis connection. Open the Redis dialog (top bar) and connect first.', 'error');
+    return;
+  }
+  const btn = document.getElementById('keys-refresh-btn');
+  btn.disabled = true;
+  try {
+    const d = await apiFetch(`/api/redis/recent?limit=${limit}`);
+    const now = Date.now();
+    d.keys.forEach((k, i) => {
+      if (!keyMap.has(k.key)) {
+        // Descending pseudo-timestamps preserve the server's most-recent-first
+        // order; real events (fresher timestamps) still sort above these.
+        keyMap.set(k.key, { type: k.type, lastEvent: 'loaded', seenAt: now - i });
+      }
+    });
+    scheduleKeyListRender();
+    if (!silent || d.keys.length > 0) {
+      let note = `Loaded ${d.keys.length} keys from Redis (most recently active first)`;
+      if (d.truncated) note += ` — database has more than ${d.scanned} keys; ranking covers the first ${d.scanned} scanned`;
+      if (d.idleUnavailable) note += ' — recency unavailable for some keys (LFU eviction policy), shown last';
+      toast(note, 'success');
+    }
+  } catch (e) {
+    toast(`Failed to load keys from Redis: ${e.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// Fetch the backend's current Redis target. When openIfUnset is true and no
+// endpoint is configured yet, prompt the user with the connection dialog.
+async function refreshRedisStatus(openIfUnset = false) {
+  try {
+    const status = await apiFetch('/api/connection');
+    backendReachable = true;
+    setRedisTarget(status);
+    if (!status.configured && openIfUnset) openRedisModal();
+  } catch (e) {
+    backendReachable = false;
+    // Backend unreachable — leave the Redis label as-is; the WebSocket close
+    // handler and Backend dialog surface the root cause.
+  }
+}
+
+function openRedisModal() {
+  // The Redis endpoint can only be set through a reachable backend.
+  if (!backendHost || (!wsConnected && !backendReachable)) {
+    toast('The Quarkus backend is not connected yet — set its address first. ' +
+          'The Redis endpoint is configured through the backend, so the backend must be reachable before Redis can be set.', 'error');
+    openBackendModal();
+    return;
+  }
+  document.getElementById('redis-modal-error').style.display = 'none';
+  document.getElementById('redis-modal-overlay').style.display = 'flex';
+  document.getElementById('redis-host').focus();
+}
+
+function closeRedisModal() {
+  document.getElementById('redis-modal-overlay').style.display = 'none';
+}
+
+async function submitRedisConnection() {
+  const host     = document.getElementById('redis-host').value.trim()
+                     .replace(/^rediss?:\/\//, '');   // accept redis:// URLs, keep the host part
+  const port     = parseInt(document.getElementById('redis-port').value, 10);
+  const username = document.getElementById('redis-username').value.trim();
+  const password = document.getElementById('redis-password').value;
+  const errBox   = document.getElementById('redis-modal-error');
+  const btn      = document.getElementById('redis-connect-btn');
+
+  errBox.style.display = 'none';
+  if (!host) {
+    errBox.textContent = 'Host is required';
+    errBox.style.display = 'block';
+    return;
+  }
+  if (isNaN(port) || port < 1 || port > 65535) {
+    errBox.textContent = 'Port must be a number between 1 and 65535';
+    errBox.style.display = 'block';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'Connecting…';
+  try {
+    const status = await apiFetch('/api/connection', {
+      method: 'POST',
+      body: JSON.stringify({ host, port, username, password })
+    });
+    setRedisTarget(status);
+    closeRedisModal();
+    toast(`Monitoring Redis at ${status.host}:${status.port}`, 'success');
+    // The backend broadcasts redis-target-changed, which resets session state
+    // in every connected tab (including this one).
+  } catch (e) {
+    document.getElementById('redis-dot').className = 'error';
+    errBox.textContent = e.message + redisErrorHint(e.message);
+    errBox.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Connect to Redis';
+  }
+}
+
+// Clear all per-database UI state when monitoring moves to another endpoint.
+function handleRedisTargetChanged(msg) {
+  keyMap.clear();
+  _keysLoadedForTarget = null;   // force a fresh 50-key preload for the new target
+  selectedKey = null;
+  opCounts = {};
+  sparkData = new Array(20).fill(0);
+  sparkTick = 0;
+  totalEvents = 0;
+  document.getElementById('stat-events').textContent = 0;
+  document.getElementById('event-count-badge').textContent = 0;
+  document.getElementById('event-count').textContent = '0 events';
+  const viewer = document.getElementById('viewer-panel');
+  viewer.className = 'empty';
+  viewer.innerHTML = '<div class="empty-icon">🗄️</div><span>Select a key to inspect its value</span>';
+  scheduleKeyListRender();
+  updateDashboard();
+  refreshRedisStatus();
+  toast(msg.key || 'Redis monitoring target changed', 'success');
+}
+
+// Close the active modal on Escape, submit it on Enter
+document.addEventListener('keydown', e => {
+  const backendOpen = document.getElementById('backend-modal-overlay').style.display !== 'none';
+  const redisOpen   = document.getElementById('redis-modal-overlay').style.display !== 'none';
+  if (backendOpen) {
+    if (e.key === 'Escape') closeBackendModal();
+    if (e.key === 'Enter') submitBackendConnection();
+  } else if (redisOpen) {
+    if (e.key === 'Escape') closeRedisModal();
+    if (e.key === 'Enter') submitRedisConnection();
+  }
+});
+
+// ── Init ─────────────────────────────────────────────────────────────────────
 renderSparkline();
-// auto-connect on load
-connectWs();
+setBackendTarget();
+if (backendHost) {
+  // Returning visitor: reconnect to the remembered backend automatically.
+  connectWs();
+} else {
+  // First start: ask for the Quarkus backend address before anything else.
+  openBackendModal();
+}
 </script>
 </body>
 </html>

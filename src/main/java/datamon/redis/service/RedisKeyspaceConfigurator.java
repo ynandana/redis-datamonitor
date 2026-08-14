@@ -6,7 +6,6 @@ import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
-import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
 
 import java.util.concurrent.Executors;
@@ -17,8 +16,11 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
- * Ensures Redis keyspace notifications are enabled at startup and kept
- * enabled via a periodic refresh every 2 minutes.
+ * Ensures Redis keyspace notifications are enabled on the currently monitored
+ * endpoint and kept enabled via a periodic refresh every 2 minutes.
+ *
+ * The endpoint comes from {@link RedisConnectionManager} (set at runtime via
+ * the dashboard); until one is configured, every refresh is a no-op.
  *
  * This bean is the single owner of the CONFIG SET notify-keyspace-events
  * command.  The WebSocket endpoint calls ensureConfigured() before accepting
@@ -35,7 +37,7 @@ public class RedisKeyspaceConfigurator {
     private static final long REFRESH_PERIOD_MINUTES = 2;
 
     @Inject
-    RedisSettings redisSettings;
+    RedisConnectionManager connectionManager;
 
     /** True once at least one successful configSet has been confirmed. */
     private final AtomicBoolean configured = new AtomicBoolean(false);
@@ -45,18 +47,8 @@ public class RedisKeyspaceConfigurator {
     // ── Lifecycle ─────────────────────────────────────────────────────────────
 
     void onStart(@Observes StartupEvent event) {
-        String authMode = redisSettings.password()
-                .map(p -> p.trim().isEmpty() ? "none" : null)
-                .orElse("none");
-        if (authMode == null) {
-            authMode = redisSettings.username()
-                    .map(u -> u.trim().isEmpty() ? "password-only" : "acl (user=" + u.trim() + ")")
-                    .orElse("password-only");
-        }
-        LOG.info(String.format(
-                "RedisKeyspaceConfigurator: connecting to Redis at %s:%d  auth=%s",
-                redisSettings.host(), redisSettings.port(), authMode));
-        configureNow();
+        LOG.info("RedisKeyspaceConfigurator: no Redis endpoint at startup — "
+                + "waiting for one to be set via the dashboard (POST /api/connection)");
 
         scheduler = Executors.newSingleThreadScheduledExecutor(r -> {
             Thread t = new Thread(r, "redis-keyspace-config-refresh");
@@ -90,7 +82,7 @@ public class RedisKeyspaceConfigurator {
      * waiting on a stale state.
      */
     public void ensureConfigured() {
-        if (!configured.get()) {
+        if (!configured.get() && connectionManager.isConfigured()) {
             LOG.info("RedisKeyspaceConfigurator: ensureConfigured – not yet configured, applying now");
             configureNow();
         }
@@ -106,10 +98,17 @@ public class RedisKeyspaceConfigurator {
     /**
      * Connects to Redis, reads the current notify-keyspace-events value, merges
      * the required flags, and issues CONFIG SET only when the value would change.
-     * Thread-safe and idempotent.
+     * Thread-safe and idempotent. No-op while no endpoint is configured.
      */
-    void configureNow() {
-        try (Jedis jedis = buildJedis()) {
+    public void configureNow() {
+        RedisConnectionManager.Connection connection = connectionManager.currentOrNull();
+        if (connection == null) {
+            configured.set(false);
+            return;
+        }
+
+        try (Jedis jedis = new Jedis(connection.hostAndPort(),
+                RedisConnectionManager.forCommands(connection))) {
             String current = jedis.configGet(CONFIG_KEY)
                                   .getOrDefault(CONFIG_KEY, "");
 
@@ -119,7 +118,8 @@ public class RedisKeyspaceConfigurator {
             } else {
                 String merged = mergeFlags(current, CONFIG_FLAGS);
                 jedis.configSet(CONFIG_KEY, merged);
-                LOG.info("RedisKeyspaceConfigurator: CONFIG SET " + CONFIG_KEY + " " + merged);
+                LOG.info("RedisKeyspaceConfigurator: CONFIG SET " + CONFIG_KEY + " " + merged
+                        + " on " + connection.host() + ":" + connection.port());
             }
 
             configured.set(true);
@@ -133,13 +133,6 @@ public class RedisKeyspaceConfigurator {
     }
 
     // ── Helpers ───────────────────────────────────────────────────────────────
-
-    private Jedis buildJedis() {
-        return new Jedis(
-                new HostAndPort(redisSettings.host(), redisSettings.port()),
-                RedisClientConfig.forCommands(redisSettings)
-        );
-    }
 
     private static boolean containsAllFlags(String current, String required) {
         if (current == null) return false;

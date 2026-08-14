@@ -43,6 +43,17 @@
             <artifactId>jedis</artifactId>
             <version>5.1.5</version>
         </dependency>
+        <!-- Optional Jedis dependency, required for GraalVM native-image builds:
+             Jedis's multi-cluster failover classes (redis.clients.jedis.mcf.*)
+             reference io.github.resilience4j.decorators.Decorators, and native
+             image fails on the unresolved type even though this app never uses
+             failover. resilience4j-all provides Decorators + the circuitbreaker/
+             retry modules those classes link against. -->
+        <dependency>
+            <groupId>io.github.resilience4j</groupId>
+            <artifactId>resilience4j-all</artifactId>
+            <version>2.2.0</version>
+        </dependency>
         <!-- Quarkus WebSocket extension (brings in jakarta.websocket-api transitively) -->
         <dependency>
             <groupId>io.quarkus</groupId>

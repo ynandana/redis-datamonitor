@@ -29,7 +29,8 @@ A real-time Redis monitoring and management dashboard built with **Quarkus** on 
 | **TTL management** | Set or remove expiry on any key without leaving the viewer |
 | **Analytics dashboard** | Session event counter, ops/min estimate, keys-by-type bar chart, sparkline activity graph, top-operations chart |
 | **Raw message log** | Full WebSocket frame log with JSON syntax highlighting, filter-by-keyword, and one-click copy |
-| **Auto-configuration** | The backend automatically enables `notify-keyspace-events` in Redis at startup and refreshes the setting every 2 minutes |
+| **Auto-configuration** | The backend automatically enables `notify-keyspace-events` on the monitored Redis and refreshes the setting every 2 minutes |
+| **Runtime connection switching** | The Redis endpoint (host, port, username, password) is entered in the dashboard — not in config files — and can be changed at any time via the **Redis** button in the top bar; monitoring switches over immediately |
 
 ---
 
@@ -116,6 +117,8 @@ datamon/
 │       ├── RedisClientConfig.java  # Jedis config factory (auth + timeout modes)
 │       ├── RedisKeyspaceConfigurator.java  # Auto-sets notify-keyspace-events in Redis
 │       ├── DefaultConfig.java      # GET /defaultconfig/ diagnostic endpoint
+│       ├── RedisConnectionManager.java     # Holds the runtime-configured Redis endpoint
+│       ├── ConnectionResource.java # REST API to set/change the monitored endpoint
 │       ├── RedisResource.java      # JAX-RS REST CRUD for all Redis data types
 │       │
 │       └── websocket/
@@ -123,7 +126,7 @@ datamon/
 │           └── RedisKeyspaceNotifier.java       # Subscriber + broadcast engine
 │
 └── src/main/resources/
-    └── application.properties      # Runtime configuration (CORS, Redis defaults)
+    └── application.properties      # HTTP/CORS configuration (no Redis endpoint here)
 ```
 
 ---
@@ -136,21 +139,7 @@ datamon/
 - Maven 3.9+
 - A running Redis instance (local or remote)
 
-### 1 — Configure Redis connection
-
-Edit `src/main/resources/application.properties` (or export environment variables — see [Configuration Reference](#configuration-reference)):
-
-```properties
-# Required only if Redis is not at localhost:6379
-redis.host=localhost
-redis.port=6379
-
-# Optional: leave blank for no-auth Redis
-redis.password=
-redis.username=
-```
-
-### 2 — Build and run
+### 1 — Build and run
 
 ```bash
 # Development mode (live reload)
@@ -163,15 +152,21 @@ java -jar target/datamon-demo-dev.jar
 
 The server starts on **http://localhost:8080**.
 
-### 3 — Open the dashboard
+### 2 — Open the dashboard
 
-Open `client/index.html` directly in your browser (double-click it in your file manager, or use `File → Open` in the browser). The server field defaults to `localhost:8080`. Click **Connect**.
+Open `client/index.html` directly in your browser (double-click it in your file manager, or use `File → Open` in the browser). On first start a **Quarkus Backend** dialog asks for the backend's IP address / host name and port (prefilled with `localhost:8080`). The address is probed with a real REST call before being accepted, remembered in `localStorage` for later visits, and can be changed at any time via the **Backend** button in the top bar.
 
 > **Tip:** If you open the file directly from disk (`file://`) rather than serving it from the backend, CORS must be enabled on the backend — which it is by default via `application.properties`. If you ever serve the HTML from the same origin as the backend (e.g., by moving it to `src/main/resources/META-INF/resources/`), CORS is not needed.
 
+### 3 — Connect to a Redis endpoint
+
+The backend starts with **no Redis connection**. Once the backend is confirmed reachable — and only then — the **Redis Connection** dialog opens automatically; enter host, port, and (optionally) username/password, then click **Connect to Redis**. The backend PING-tests the endpoint before switching to it. Connection errors include the root cause plus a targeted hint (e.g. `WRONGPASS` → bad credentials, `connection refused` → nothing listening on that port).
+
+To monitor a different Redis database later, click the **Redis: host:port** button in the top bar at any time. All connected dashboards reset their session state and start streaming events from the new endpoint immediately.
+
 ### 4 — Verify auto-configuration
 
-The backend automatically runs `CONFIG SET notify-keyspace-events KEA` at startup and every 2 minutes. You can also check the status manually:
+The backend automatically runs `CONFIG SET notify-keyspace-events KEA` when a connection is set and every 2 minutes thereafter. You can also check the status manually:
 
 ```
 GET http://localhost:8080/defaultconfig/
@@ -181,36 +176,33 @@ GET http://localhost:8080/defaultconfig/
 
 ## Configuration Reference
 
-All properties can be overridden without rebuilding, in priority order:
+The Redis endpoint is **not** configured in files, environment variables, or CLI flags. It is supplied at runtime through the dashboard's Redis Connection dialog (which calls `POST /api/connection`) and is held in backend memory only — restart the backend and you'll be prompted to connect again.
 
-| Priority | Mechanism | Example |
+`application.properties` now only carries HTTP/CORS settings:
+
+| Property | Default | Description |
 |---|---|---|
-| 1 (highest) | CLI argument | `--redis.host=myhost` |
-| 2 | JVM system property | `-Dredis.host=myhost` |
-| 3 | Environment variable | `REDIS_HOST=myhost` |
-| 4 (lowest) | `application.properties` | `redis.host=myhost` |
-
-### All properties
-
-| Property | Env variable | Default | Description |
-|---|---|---|---|
-| `redis.host` | `REDIS_HOST` | `localhost` | Redis server hostname |
-| `redis.port` | `REDIS_PORT` | `6379` | Redis server port |
-| `redis.password` | `REDIS_PASSWORD` | *(empty)* | Redis password; omit for no-auth |
-| `redis.username` | `REDIS_USERNAME` | *(empty)* | Redis ACL username (Redis 6+ only) |
-| `redis.timeout-ms` | `REDIS_TIMEOUT_MS` | `2000` | TCP connect + command socket timeout |
-| `quarkus.http.cors` | — | `true` | Enable CORS (required when UI is served from a different origin) |
-| `quarkus.http.cors.origins` | — | `*` | Allowed origins |
-| `quarkus.http.cors.methods` | — | `GET,POST,PUT,DELETE,OPTIONS` | Allowed HTTP methods |
-| `quarkus.http.cors.headers` | — | `Content-Type,Accept,Authorization` | Allowed request headers |
+| `quarkus.http.cors` | `true` | Enable CORS (required when UI is served from a different origin) |
+| `quarkus.http.cors.origins` | `*` | Allowed origins |
+| `quarkus.http.cors.methods` | `GET,POST,PUT,DELETE,OPTIONS` | Allowed HTTP methods |
+| `quarkus.http.cors.headers` | `Content-Type,Accept,Authorization` | Allowed request headers |
 
 ### Authentication modes
 
-| Scenario | Properties to set |
+| Scenario | Dialog fields to fill |
 |---|---|
-| No auth (default) | Neither `redis.password` nor `redis.username` |
-| Password-only (`AUTH <password>`) | `redis.password` only |
-| ACL user + password (`AUTH <user> <pass>`) | Both `redis.password` and `redis.username` |
+| No auth (default) | Neither password nor username |
+| Password-only (`AUTH <password>`) | Password only |
+| ACL user + password (`AUTH <user> <pass>`) | Both username and password |
+
+### Connection API
+
+| Method | Path | Body | Description |
+|---|---|---|---|
+| `GET` | `/api/connection` | — | Current target: `{ "configured": true, "host": "…", "port": 6379, "username": "", "authMode": "none", "keyspaceNotificationsConfigured": true }`. Never returns the password. |
+| `POST` | `/api/connection` | `{ "host": "…", "port": 6379, "username": "", "password": "" }` | PING-tests the endpoint, then switches all monitoring to it. Returns `400` with `{ "error": "…" }` on failure (the previous connection stays active). |
+
+While no connection is configured, all `/api/redis/*` endpoints return `503` with an explanatory error.
 
 ---
 
@@ -225,6 +217,7 @@ All request and response bodies are JSON. Error responses have the shape `{ "err
 | Method | Path | Description |
 |---|---|---|
 | `GET` | `/keys?pattern=*` | Scan up to 200 keys matching a glob pattern |
+| `GET` | `/recent?limit=50` | Up to `limit` (max 500) keys ranked most-recently-active first, via `OBJECT IDLETIME` (scan capped at 20 000 keys; response flags `truncated` and `idleUnavailable` for LFU servers) |
 | `GET` | `/key/{key}` | Get a key's type, TTL, and full value |
 | `DELETE` | `/key/{key}` | Delete a key |
 | `POST` | `/key/{key}/expire` | Set TTL — body: `{ "seconds": 60 }` |
@@ -292,6 +285,21 @@ The WebSocket is **server-push only** — the backend sends JSON frames to the b
 }
 ```
 
+#### `redis-target-changed` — sent to all sessions when monitoring switches to another Redis endpoint
+
+```json
+{
+  "type": "redis-target-changed",
+  "pattern": null,
+  "channel": null,
+  "event": null,
+  "key": "Monitoring switched to Redis at otherhost:6380",
+  "emittedAt": "2026-06-09T10:00:05.000000000Z"
+}
+```
+
+On receipt the dashboard clears its key list, viewer, and analytics, since they describe the previous database.
+
 #### `redis-key-event` — sent for every Redis keyspace notification
 
 ```json
@@ -346,11 +354,13 @@ The entire UI lives in the single file `client/index.html` — no build tools, n
 | **Viewer** | Displays the selected key's type, TTL, and value. Each data type gets its own rendering (string → pre block, hash/list/set/zset → table, stream → ID + fields table). Includes Refresh, Set TTL, and Delete actions. |
 | **Write** | Form to create or overwrite any key. Type selector (String / Hash / List / Set / Sorted Set / Stream) switches the relevant input fields. Pre-filled templates (e.g. *User*, *Leaderboard*, *Sensor*) let you write realistic test data in one click. |
 | **Analytics** | Session stats (total keys seen, total events, ops/min), keys-by-type bar chart, 20-tick activity sparkline, top-8 operations bar chart. |
-| **Raw** | Ring-buffered log of every WebSocket frame received (last 200). Filterable by keyword. Each entry shows type badge, event chip, key name, timestamp, and a copy-to-clipboard button. Expandable to show the full JSON payload with syntax highlighting. |
+| **Raw** | Ring-buffered log of every WebSocket frame received (last 1500, oldest evicted first), independently scrollable. Filterable by keyword. Each entry shows type badge, event chip, key name, timestamp, and a copy-to-clipboard button. Expandable to show the full JSON payload with syntax highlighting. |
 
 ### Key list behaviour
 
-- Populated **entirely from WebSocket events** — no REST scan on load.
+- When a Redis connection is (newly) established, the 50 most recently active keys are preloaded automatically via `GET /api/redis/recent` (`OBJECT IDLETIME` ranking — Redis has no insertion timestamps, so seconds-since-last-access is the recency proxy; note that reads also reset it).
+- The **⟳ 500** button in the Keys panel header fetches the 500 most recently active keys on demand. Loaded keys show a `loaded` badge until a live event updates them; live WebSocket events always take precedence.
+- After the preload, the list stays updated **from WebSocket events**.
 - Capped at 500 entries; when full the oldest-seen key is evicted.
 - Keys with destructive commands (`del`, `expired`, `rename_from`) are removed automatically.
 - Each entry shows the Redis data type badge and the most recent command (e.g. `hset`).
@@ -358,7 +368,7 @@ The entire UI lives in the single file `client/index.html` — no build tools, n
 
 ### Batch message processing
 
-Incoming WebSocket frames are queued and drained in 80 ms batches so a flood of rapid-fire Redis events never blocks the browser's main thread. At most 25 new rows are appended to the live event log per batch; the log is trimmed to 300 rows.
+Incoming WebSocket frames are queued and drained in 80 ms batches so a flood of rapid-fire Redis events never blocks the browser's main thread. At most 25 new rows are appended to the live event log per batch. Both the Live Events log and the Raw tab hold at most **1500 entries** — when full, the oldest entry is evicted to make room for new ones. Each pane scrolls independently; the browser window itself never scrolls.
 
 ---
 

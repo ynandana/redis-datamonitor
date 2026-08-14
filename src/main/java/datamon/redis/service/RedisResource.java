@@ -23,13 +23,17 @@ import redis.clients.jedis.resps.ScanResult;
 @Consumes(MediaType.APPLICATION_JSON)
 public class RedisResource {
 
+    /** Max keys examined by /recent — bounds latency on very large databases. */
+    private static final int RECENT_SCAN_CAP = 20000;
+
     @Inject
-    RedisSettings redisSettings;
+    RedisConnectionManager connectionManager;
 
     private JedisPooled getJedis() {
+        RedisConnectionManager.Connection connection = connectionManager.require();
         return new JedisPooled(
-                new HostAndPort(redisSettings.host(), redisSettings.port()),
-                RedisClientConfig.forCommands(redisSettings));
+                connection.hostAndPort(),
+                RedisConnectionManager.forCommands(connection));
     }
 
     // ── Keys ──────────────────────────────────────────────────────────────────
@@ -52,6 +56,92 @@ public class RedisResource {
             }
             result.sort(Comparator.comparing(m -> (String) m.get("key")));
             return Response.ok(Map.of("keys", result, "count", result.size())).build();
+        } catch (Exception e) {
+            return error(e);
+        }
+    }
+
+    /**
+     * Returns up to {@code limit} keys ordered by recency of activity,
+     * most-recent first.
+     *
+     * <p>Redis does not record insertion timestamps, so recency is
+     * approximated with {@code OBJECT IDLETIME} (seconds since the key was
+     * last written or read). Keys are collected with a full cursor SCAN
+     * (capped at {@link #RECENT_SCAN_CAP} keys to bound latency on huge
+     * databases), then idle times are fetched in one pipeline round-trip.
+     *
+     * <p>Note: on servers with an LFU {@code maxmemory-policy}, OBJECT
+     * IDLETIME is unavailable; such keys sort last and the response flags
+     * {@code "idleUnavailable": true}.
+     */
+    @GET
+    @Path("/recent")
+    public Response recentKeys(@QueryParam("limit") @DefaultValue("50") int limitParam) {
+        final int limit = Math.max(1, Math.min(500, limitParam));
+        try (JedisPooled jedis = getJedis()) {
+            List<String> keys = new ArrayList<>();
+            String cursor = "0";
+            ScanParams params = new ScanParams().count(500);
+            do {
+                ScanResult<String> scan = jedis.scan(cursor, params);
+                cursor = scan.getCursor();
+                keys.addAll(scan.getResult());
+            } while (!"0".equals(cursor) && keys.size() < RECENT_SCAN_CAP);
+            boolean truncated = !"0".equals(cursor);
+
+            // One pipeline round-trip for idletime + type + ttl of every key
+            Pipeline pipe = jedis.pipelined();
+            List<redis.clients.jedis.Response<Long>> idles = new ArrayList<>(keys.size());
+            List<redis.clients.jedis.Response<String>> types = new ArrayList<>(keys.size());
+            List<redis.clients.jedis.Response<Long>> ttls = new ArrayList<>(keys.size());
+            for (String key : keys) {
+                idles.add(pipe.objectIdletime(key));
+                types.add(pipe.type(key));
+                ttls.add(pipe.ttl(key));
+            }
+            pipe.sync();
+
+            boolean idleUnavailable = false;
+            List<Map<String, Object>> entries = new ArrayList<>(keys.size());
+            for (int i = 0; i < keys.size(); i++) {
+                String type;
+                long ttl;
+                Long idle;
+                try {
+                    type = types.get(i).get();
+                    ttl = ttls.get(i).get();
+                } catch (Exception e) {
+                    continue; // key vanished between SCAN and pipeline
+                }
+                if ("none".equals(type)) {
+                    continue; // expired/deleted since the SCAN
+                }
+                try {
+                    idle = idles.get(i).get();
+                } catch (Exception e) {
+                    idle = null; // e.g. LFU eviction policy: OBJECT IDLETIME errors
+                    idleUnavailable = true;
+                }
+                Map<String, Object> entry = new LinkedHashMap<>();
+                entry.put("key", keys.get(i));
+                entry.put("type", type);
+                entry.put("ttl", ttl);
+                entry.put("idleSeconds", idle);
+                entries.add(entry);
+            }
+
+            entries.sort(Comparator.comparingLong(
+                    m -> m.get("idleSeconds") == null ? Long.MAX_VALUE : (Long) m.get("idleSeconds")));
+            List<Map<String, Object>> top = entries.size() > limit ? entries.subList(0, limit) : entries;
+
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("keys", top);
+            body.put("count", top.size());
+            body.put("scanned", keys.size());
+            body.put("truncated", truncated);
+            body.put("idleUnavailable", idleUnavailable);
+            return Response.ok(body).build();
         } catch (Exception e) {
             return error(e);
         }
@@ -274,7 +364,8 @@ public class RedisResource {
     }
 
     private Response error(Exception e) {
-        return Response.status(500).entity(Map.of("error", e.getMessage())).build();
+        int status = e instanceof RedisConnectionManager.NotConnectedException ? 503 : 500;
+        return Response.status(status).entity(Map.of("error", e.getMessage())).build();
     }
 }
 

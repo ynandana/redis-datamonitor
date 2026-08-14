@@ -1,35 +1,37 @@
 package datamon.redis.service.websocket;
 
 
+import datamon.redis.service.RedisConnectionManager;
+import jakarta.enterprise.inject.spi.CDI;
 import jakarta.websocket.Session;
-import java.time.Instant;
-import java.util.Set;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicBoolean;
-import org.eclipse.microprofile.config.ConfigProvider;
-import redis.clients.jedis.DefaultJedisClientConfig;
-import redis.clients.jedis.HostAndPort;
 import redis.clients.jedis.Jedis;
 import redis.clients.jedis.JedisPubSub;
 
+import java.time.Instant;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+
+/**
+ * Broadcasts Redis keyspace notifications to all connected WebSocket sessions.
+ *
+ * <p>The subscriber thread targets whatever endpoint is currently held by
+ * {@link RedisConnectionManager}. It starts lazily — once a connection has
+ * been configured through the UI and at least one WebSocket session is open —
+ * and is restarted whenever the user points monitoring at a different Redis
+ * endpoint ({@link #onConnectionChanged()}).
+ */
 public final class RedisKeyspaceNotifier {
 
     private static final Set<Session> SESSIONS = ConcurrentHashMap.newKeySet();
-    private static final AtomicBoolean SUBSCRIBER_STARTED = new AtomicBoolean(false);
-    private static final ExecutorService SUBSCRIBER_EXECUTOR = Executors.newSingleThreadExecutor(runnable -> {
-        Thread thread = new Thread(runnable, "redis-keyspace-subscriber");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final Object SUBSCRIBER_LOCK = new Object();
+    private static SubscriberTask subscriber;   // guarded by SUBSCRIBER_LOCK
 
     private RedisKeyspaceNotifier() {
     }
 
     public static void register(Session session) {
         SESSIONS.add(session);
-        startSubscriberIfNeeded();
+        ensureSubscriberRunning();
         sendConnected(session);
     }
 
@@ -37,30 +39,53 @@ public final class RedisKeyspaceNotifier {
         SESSIONS.remove(session);
     }
 
-    private static void startSubscriberIfNeeded() {
-        if (!SUBSCRIBER_STARTED.compareAndSet(false, true)) {
-            return;
+    /**
+     * Called after the monitored Redis endpoint changes: tears down the old
+     * subscriber (if any), starts one against the new endpoint, and tells all
+     * connected browsers so they can reset their session state.
+     */
+    public static void onConnectionChanged() {
+        RedisConnectionManager.Connection connection = manager().currentOrNull();
+
+        synchronized (SUBSCRIBER_LOCK) {
+            if (subscriber != null) {
+                subscriber.stop();
+                subscriber = null;
+            }
+            if (connection != null) {
+                subscriber = new SubscriberTask(connection);
+                subscriber.start();
+            }
         }
 
-        SUBSCRIBER_EXECUTOR.submit(() -> {
-            RedisConnectionSettings settings = RedisConnectionSettings.load();
+        if (connection != null) {
+            broadcast(new RedisEventPayload(
+                    "redis-target-changed",
+                    null,
+                    null,
+                    null,
+                    "Monitoring switched to Redis at " + connection.host() + ":" + connection.port(),
+                    Instant.now().toString()
+            ));
+        }
+    }
 
-            try (Jedis jedis = new Jedis(new HostAndPort(settings.host(), settings.port()), settings.clientConfig())) {
-                // notify-keyspace-events is configured by RedisKeyspaceConfigurator
-                // (at startup and every 2 minutes). No need to call CONFIG SET here.
-                jedis.psubscribe(new RedisEventSubscriber(), "__keyspace@*__:*");
-            } catch (Exception exception) {
-                broadcast(new RedisEventPayload(
-                        "redis-subscriber-error",
-                        null,
-                        null,
-                        null,
-                        "Failed to subscribe to Redis keyspace notifications: " + escapeJson(exception.getMessage()),
-                        Instant.now().toString()
-                ));
-                SUBSCRIBER_STARTED.set(false);
+    private static void ensureSubscriberRunning() {
+        RedisConnectionManager.Connection connection = manager().currentOrNull();
+        if (connection == null) {
+            return; // nothing to subscribe to until the user configures an endpoint
+        }
+        synchronized (SUBSCRIBER_LOCK) {
+            if (subscriber != null && subscriber.isAlive()) {
+                return;
             }
-        });
+            subscriber = new SubscriberTask(connection);
+            subscriber.start();
+        }
+    }
+
+    private static RedisConnectionManager manager() {
+        return CDI.current().select(RedisConnectionManager.class).get();
     }
 
     private static void sendConnected(Session session) {
@@ -68,12 +93,15 @@ public final class RedisKeyspaceNotifier {
             return;
         }
 
+        boolean configured = manager().isConfigured();
         RedisEventPayload payload = new RedisEventPayload(
                 "connected",
                 null,
                 null,
                 null,
-                "WebSocket connected. Listening for Redis keyspace notifications.",
+                configured
+                        ? "WebSocket connected. Listening for Redis keyspace notifications."
+                        : "WebSocket connected. No Redis endpoint configured yet — set one via the Redis Connection dialog.",
                 Instant.now().toString()
         );
         session.getAsyncRemote().sendText(payload.toJson());
@@ -91,18 +119,75 @@ public final class RedisKeyspaceNotifier {
         }
     }
 
-    private static String escapeJson(String value) {
-        if (value == null) {
-            return "";
+    // ── Subscriber task ───────────────────────────────────────────────────────
+
+    /**
+     * One blocking psubscribe loop bound to a fixed endpoint snapshot. A task
+     * is never reused: switching endpoints stops this task and starts a new one.
+     */
+    private static final class SubscriberTask implements Runnable {
+
+        private final RedisConnectionManager.Connection connection;
+        private final Thread thread;
+        private volatile boolean stopRequested;
+        private volatile Jedis jedis;
+        private volatile JedisPubSub pubSub;
+
+        SubscriberTask(RedisConnectionManager.Connection connection) {
+            this.connection = connection;
+            this.thread = new Thread(this, "redis-keyspace-subscriber");
+            this.thread.setDaemon(true);
         }
 
-        return value.replace("\\", "\\\\")
-                .replace("\"", "\\\"")
-                .replace("\b", "\\b")
-                .replace("\f", "\\f")
-                .replace("\n", "\\n")
-                .replace("\r", "\\r")
-                .replace("\t", "\\t");
+        void start() {
+            thread.start();
+        }
+
+        boolean isAlive() {
+            return thread.isAlive();
+        }
+
+        @Override
+        public void run() {
+            try (Jedis j = new Jedis(connection.hostAndPort(),
+                    RedisConnectionManager.forSubscriber(connection))) {
+                jedis = j;
+                pubSub = new RedisEventSubscriber();
+                // notify-keyspace-events is configured by RedisKeyspaceConfigurator.
+                j.psubscribe(pubSub, "__keyspace@*__:*");
+            } catch (Exception exception) {
+                if (!stopRequested) {
+                    broadcast(new RedisEventPayload(
+                            "redis-subscriber-error",
+                            null,
+                            null,
+                            null,
+                            "Failed to subscribe to Redis keyspace notifications: "
+                                    + escapeJson(exception.getMessage()),
+                            Instant.now().toString()
+                    ));
+                }
+            }
+        }
+
+        /** Unsubscribes and force-closes the socket to unblock the psubscribe loop. */
+        void stop() {
+            stopRequested = true;
+            try {
+                JedisPubSub p = pubSub;
+                if (p != null && p.isSubscribed()) {
+                    p.punsubscribe();
+                }
+            } catch (Exception ignored) {
+            }
+            try {
+                Jedis j = jedis;
+                if (j != null) {
+                    j.close();
+                }
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private static final class RedisEventSubscriber extends JedisPubSub {
@@ -146,6 +231,20 @@ public final class RedisKeyspaceNotifier {
         }
     }
 
+    private static String escapeJson(String value) {
+        if (value == null) {
+            return "";
+        }
+
+        return value.replace("\\", "\\\\")
+                .replace("\"", "\\\"")
+                .replace("\b", "\\b")
+                .replace("\f", "\\f")
+                .replace("\n", "\\n")
+                .replace("\r", "\\r")
+                .replace("\t", "\\t");
+    }
+
     /**
      * Extracts the Redis key name from a keyspace notification channel.
      *
@@ -165,67 +264,5 @@ public final class RedisKeyspaceNotifier {
             return channel.substring(prefixEnd + 3);
         }
         return channel;
-    }
-
-    /**
-     * Reads Redis connection parameters from environment variables, system
-     * properties, or MicroProfile Config (application.properties) — in that
-     * priority order — without requiring CDI injection (this class is static).
-     *
-     * <h3>Auth rules</h3>
-     * <ul>
-     *   <li>No password             → no AUTH sent
-     *   <li>Password, no username   → {@code AUTH <password>}
-     *   <li>Password + username     → {@code AUTH <username> <password>}
-     * </ul>
-     */
-    private record RedisConnectionSettings(
-            String host, int port, String username, String password, int timeoutMs) {
-
-        static RedisConnectionSettings load() {
-            return new RedisConnectionSettings(
-                    read("redis.host",       "REDIS_HOST",       "localhost"),
-                    Integer.parseInt(read("redis.port", "REDIS_PORT", "6379")),
-                    read("redis.username",   "REDIS_USERNAME",   ""),
-                    read("redis.password",   "REDIS_PASSWORD",   ""),
-                    Integer.parseInt(read("redis.timeout-ms", "REDIS_TIMEOUT_MS", "2000"))
-            );
-        }
-
-        DefaultJedisClientConfig clientConfig() {
-            // connectionTimeoutMillis uses the configured value for the initial handshake.
-            // socketTimeoutMillis / blockingSocketTimeoutMillis MUST be 0 (infinite):
-            // psubscribe() blocks indefinitely waiting for the next message and will throw
-            // SocketTimeoutException on any non-zero read deadline.
-            DefaultJedisClientConfig.Builder builder = DefaultJedisClientConfig.builder()
-                    .connectionTimeoutMillis(timeoutMs)
-                    .socketTimeoutMillis(0)
-                    .blockingSocketTimeoutMillis(0);
-
-            String pw   = (password != null) ? password.trim() : "";
-            String user = (username != null) ? username.trim() : "";
-
-            if (!pw.isEmpty()) {
-                builder.password(pw);
-                if (!user.isEmpty()) {
-                    builder.user(user);   // ACL mode: AUTH <user> <password>
-                }
-                // password-only: Jedis sends AUTH <password>
-            }
-            // neither → no AUTH
-
-            return builder.build();
-        }
-
-        private static String read(String propertyName, String envName, String fallback) {
-            String envValue = System.getenv(envName);
-            if (envValue != null && !envValue.isBlank()) {
-                return envValue;
-            }
-            return ConfigProvider.getConfig()
-                    .getOptionalValue(propertyName, String.class)
-                    .filter(value -> !value.isBlank())
-                    .orElse(fallback);
-        }
     }
 }
