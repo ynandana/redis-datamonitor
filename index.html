@@ -1,0 +1,2406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Redis Dashboard</title>
+<link rel="icon" href="https://redis.io/favicon.ico" sizes="256x256" type="image/x-icon">
+<link rel="icon" href="https://redis.io/icon.png" sizes="1028x1028" type="image/png">
+<link rel="apple-touch-icon" href="https://redis.io/apple-icon.png" sizes="180x180" type="image/png">
+<style>
+  /* ── Reset & Base ── */
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root {
+    --bg: #0f1117;
+    --surface: #1a1d27;
+    --surface2: #22263a;
+    --border: #2e3347;
+    --accent: #6366f1;
+    --accent2: #22d3ee;
+    --green: #22c55e;
+    --red: #ef4444;
+    --yellow: #eab308;
+    --orange: #f97316;
+    --purple: #a855f7;
+    --text: #e2e8f0;
+    --text-dim: #94a3b8;
+    --text-muted: #475569;
+    --radius: 8px;
+    --shadow: 0 4px 24px rgba(0,0,0,.4);
+    --font: 'Inter', system-ui, -apple-system, sans-serif;
+    --mono: 'JetBrains Mono', 'Fira Code', monospace;
+    --type-string: #22d3ee;
+    --type-hash: #a855f7;
+    --type-list: #22c55e;
+    --type-set: #f97316;
+    --type-zset: #eab308;
+    --type-stream: #6366f1;
+  }
+  html { font-size: 14px; }
+  body {
+    font-family: var(--font);
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    overflow: hidden;   /* the page itself never scrolls — panels scroll internally */
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* ── Scrollbar ── */
+  ::-webkit-scrollbar { width: 6px; height: 6px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--border); border-radius: 3px; }
+
+  /* ── Top Bar ── */
+  #topbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 20px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    position: sticky;
+    top: 0;
+    z-index: 100;
+  }
+  #topbar .logo {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font-size: 1.1rem;
+    font-weight: 700;
+    color: var(--accent);
+    letter-spacing: -.3px;
+    white-space: nowrap;
+    text-decoration: none;
+  }
+  #topbar .logo .redis-wordmark {
+    height: 18px;
+    width: auto;
+    display: block;
+  }
+  #topbar .logo .brand-sep {
+    color: var(--border);
+    font-weight: 300;
+    font-size: 1.2rem;
+    line-height: 1;
+  }
+  #topbar .logo .brand-label { color: var(--accent2); font-size: 1rem; }
+  .spacer { flex: 1; }
+  #ws-status {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: .78rem;
+    color: var(--text-dim);
+    white-space: nowrap;
+  }
+  #ws-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transition: background .3s;
+  }
+  #ws-dot.connected { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  #ws-dot.connecting { background: var(--yellow); animation: pulse 1s infinite; }
+  #ws-dot.error { background: var(--red); }
+  @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.4} }
+
+  /* ── Layout ── */
+  #app {
+    display: grid;
+    grid-template-columns: 260px 1fr 320px;
+    grid-template-rows: 1fr;
+    flex: 1;
+    overflow: hidden;
+    /* height comes from flex:1 within the 100vh body — a fixed calc() breaks
+       whenever the topbar wraps/grows, forcing the whole page to scroll */
+    min-height: 0;
+  }
+
+  /* ── Panel base ── */
+  .panel {
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    min-height: 0;   /* let grid children shrink so inner panes scroll, not the page */
+  }
+  .panel:last-child { border-right: none; }
+  .panel-header {
+    padding: 10px 14px;
+    font-size: .75rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--text-dim);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .panel-header .count-badge {
+    background: var(--surface2);
+    color: var(--accent2);
+    font-size: .7rem;
+    padding: 1px 6px;
+    border-radius: 99px;
+    margin-left: auto;
+  }
+  .panel-body {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+  }
+
+  /* ── Key List (left panel) ── */
+  #key-search {
+    margin: 8px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 6px 10px;
+    border-radius: var(--radius);
+    font-size: .82rem;
+    width: calc(100% - 16px);
+  }
+  #key-search:focus { outline: none; border-color: var(--accent); }
+  .key-item {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    cursor: pointer;
+    transition: background .15s;
+    font-size: .82rem;
+    min-width: 0;
+  }
+  .key-item:hover { background: var(--surface2); }
+  .key-item.active { background: rgba(99,102,241,.15); border: 1px solid rgba(99,102,241,.3); }
+  .key-item .key-name {
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-family: var(--mono);
+    font-size: .78rem;
+  }
+  .key-item .key-ttl {
+    font-size: .62rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+  }
+  /* last-event badge shown in key list */
+  .key-item .op-badge {
+    font-size: .6rem;
+    font-family: var(--mono);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--accent2);
+    padding: 1px 5px;
+    border-radius: 3px;
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+  .type-badge {
+    font-size: .62rem;
+    font-weight: 700;
+    padding: 1px 5px;
+    border-radius: 3px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    flex-shrink: 0;
+  }
+  .type-string  { background: rgba(34,211,238,.15); color: var(--type-string); }
+  .type-hash    { background: rgba(168,85,247,.15);  color: var(--type-hash); }
+  .type-list    { background: rgba(34,197,94,.15);   color: var(--type-list); }
+  .type-set     { background: rgba(249,115,22,.15);  color: var(--type-set); }
+  .type-zset    { background: rgba(234,179,8,.15);   color: var(--type-zset); }
+  .type-stream  { background: rgba(99,102,241,.15);  color: var(--type-stream); }
+
+  /* ── Center panel tabs ── */
+  #center-panel {
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    flex: 1;
+    min-height: 0;
+  }
+  .tabs {
+    display: flex;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  .tab {
+    padding: 9px 16px;
+    font-size: .78rem;
+    font-weight: 600;
+    color: var(--text-dim);
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: color .2s, border-color .2s;
+    white-space: nowrap;
+  }
+  .tab:hover { color: var(--text); }
+  .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
+  .tab-content { display: none; flex: 1; overflow: hidden; flex-direction: column; min-height: 0; }
+  .tab-content.active { display: flex; }
+
+  /* ── Key Viewer ── */
+  #viewer-panel {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    padding: 16px;
+    gap: 12px;
+  }
+  #viewer-panel.empty {
+    align-items: center;
+    justify-content: center;
+    color: var(--text-muted);
+    font-size: .85rem;
+  }
+  .viewer-header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .viewer-key-name {
+    font-family: var(--mono);
+    font-size: 1rem;
+    font-weight: 600;
+    color: var(--text);
+    flex: 1;
+  }
+  .viewer-meta {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+  }
+  .meta-chip {
+    font-size: .72rem;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    padding: 2px 8px;
+    border-radius: 99px;
+    color: var(--text-dim);
+  }
+  .viewer-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .btn {
+    padding: 5px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    color: var(--text);
+    cursor: pointer;
+    font-size: .78rem;
+    font-weight: 500;
+    transition: border-color .2s, background .2s;
+  }
+  .btn:hover { border-color: var(--accent); }
+  .btn-danger { border-color: rgba(239,68,68,.3); color: var(--red); }
+  .btn-danger:hover { background: rgba(239,68,68,.1); border-color: var(--red); }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .btn-primary:hover { opacity: .85; }
+  .viewer-value {
+    flex: 1;
+    overflow: auto;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px;
+    font-family: var(--mono);
+    font-size: .78rem;
+    line-height: 1.6;
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+  table.data-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: .78rem;
+  }
+  table.data-table th {
+    text-align: left;
+    padding: 6px 10px;
+    background: var(--surface);
+    color: var(--text-dim);
+    font-weight: 600;
+    border-bottom: 1px solid var(--border);
+    font-size: .7rem;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+  }
+  table.data-table td {
+    padding: 6px 10px;
+    border-bottom: 1px solid rgba(46,51,71,.5);
+    font-family: var(--mono);
+    color: var(--text);
+    vertical-align: top;
+    word-break: break-all;
+  }
+  table.data-table tr:hover td { background: rgba(255,255,255,.02); }
+  table.data-table td.action-col { font-family: var(--font); }
+  table.data-table td.score-col { color: var(--yellow); }
+  .remove-btn {
+    font-size: .68rem;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid rgba(239,68,68,.3);
+    background: transparent;
+    color: var(--red);
+    cursor: pointer;
+  }
+  .remove-btn:hover { background: rgba(239,68,68,.1); }
+
+  /* ── Write Form ── */
+  #write-panel {
+    padding: 16px;
+    overflow-y: auto;
+    flex: 1;
+  }
+  .form-section { margin-bottom: 20px; }
+  .form-section h3 {
+    font-size: .78rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--text-dim);
+    margin-bottom: 10px;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .form-section h3::after {
+    content: '';
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+  }
+  .type-selector {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: 14px;
+  }
+  .type-btn {
+    padding: 5px 12px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    color: var(--text-dim);
+    cursor: pointer;
+    font-size: .78rem;
+    font-weight: 600;
+    transition: all .15s;
+  }
+  .type-btn:hover { color: var(--text); border-color: var(--accent); }
+  .type-btn.active { color: #fff; border-color: transparent; }
+  .type-btn[data-type=string].active  { background: rgba(34,211,238,.8); }
+  .type-btn[data-type=hash].active    { background: rgba(168,85,247,.8); }
+  .type-btn[data-type=list].active    { background: rgba(34,197,94,.8); }
+  .type-btn[data-type=set].active     { background: rgba(249,115,22,.8); }
+  .type-btn[data-type=zset].active    { background: rgba(234,179,8,.8); }
+  .type-btn[data-type=stream].active  { background: rgba(99,102,241,.8); }
+  .form-group { margin-bottom: 10px; }
+  label {
+    display: block;
+    font-size: .73rem;
+    font-weight: 600;
+    color: var(--text-dim);
+    margin-bottom: 4px;
+    text-transform: uppercase;
+    letter-spacing: .05em;
+  }
+  input[type=text], input[type=number], input[type=password], textarea, select {
+    width: 100%;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 7px 10px;
+    border-radius: 6px;
+    font-family: var(--mono);
+    font-size: .82rem;
+    transition: border-color .2s;
+  }
+  input[type=text]:focus, input[type=number]:focus, input[type=password]:focus, textarea:focus, select:focus {
+    outline: none;
+    border-color: var(--accent);
+  }
+  textarea { resize: vertical; min-height: 64px; }
+  select option { background: var(--surface2); }
+  .row { display: flex; gap: 8px; }
+  .row > * { flex: 1; }
+  .kv-row {
+    display: grid;
+    grid-template-columns: 1fr 1fr auto;
+    gap: 6px;
+    margin-bottom: 6px;
+    align-items: center;
+  }
+  .kv-row .rm { width: 28px; flex-shrink: 0; }
+  .add-field-btn {
+    font-size: .72rem;
+    color: var(--accent2);
+    background: none;
+    border: 1px dashed var(--border);
+    padding: 4px 10px;
+    border-radius: 6px;
+    cursor: pointer;
+    width: 100%;
+    margin-top: 4px;
+  }
+  .add-field-btn:hover { border-color: var(--accent2); }
+  .submit-btn {
+    width: 100%;
+    padding: 9px;
+    background: var(--accent);
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    cursor: pointer;
+    font-size: .85rem;
+    font-weight: 700;
+    letter-spacing: .02em;
+    margin-top: 6px;
+    transition: opacity .2s;
+  }
+  .submit-btn:hover { opacity: .85; }
+  .toast-container {
+    position: fixed;
+    bottom: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 999;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    pointer-events: none;
+  }
+  .toast {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 8px 16px;
+    border-radius: var(--radius);
+    font-size: .8rem;
+    box-shadow: var(--shadow);
+    animation: slideUp .3s ease;
+  }
+  .toast.success { border-color: var(--green); color: var(--green); }
+  .toast.error { border-color: var(--red); color: var(--red); }
+  @keyframes slideUp { from{opacity:0;transform:translateY(10px)} to{opacity:1;transform:translateY(0)} }
+
+  /* ── Dashboard ── */
+  #dashboard-panel {
+    padding: 16px;
+    overflow-y: auto;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .stats-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 10px;
+  }
+  .stat-card {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+    text-align: center;
+  }
+  .stat-card .stat-val {
+    font-size: 1.5rem;
+    font-weight: 800;
+    color: var(--accent);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.2;
+  }
+  .stat-card .stat-label {
+    font-size: .68rem;
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: .06em;
+    margin-top: 2px;
+  }
+  .chart-card {
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 12px 14px;
+  }
+  .chart-title {
+    font-size: .72rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: .08em;
+    color: var(--text-dim);
+    margin-bottom: 10px;
+  }
+  .bar-chart { display: flex; flex-direction: column; gap: 5px; }
+  .bar-row { display: flex; align-items: center; gap: 8px; }
+  .bar-label { font-size: .7rem; font-family: var(--mono); color: var(--text-dim); width: 50px; text-align: right; }
+  .bar-track {
+    flex: 1;
+    height: 14px;
+    background: var(--surface);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+  .bar-fill {
+    height: 100%;
+    border-radius: 3px;
+    transition: width .4s ease;
+    min-width: 2px;
+  }
+  .bar-count { font-size: .68rem; color: var(--text-muted); font-family: var(--mono); width: 28px; }
+  .sparkline-row {
+    display: grid;
+    grid-template-columns: repeat(20, 1fr);
+    gap: 2px;
+    height: 40px;
+    align-items: end;
+  }
+  .spark-bar {
+    background: rgba(99,102,241,.6);
+    border-radius: 2px 2px 0 0;
+    transition: height .3s;
+  }
+
+  /* ── Event Log (right panel) ── */
+  #event-log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .event-item {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    padding: 6px 8px;
+    border-radius: 5px;
+    margin-bottom: 2px;
+    font-size: .75rem;
+    transition: background .2s;
+    animation: fadeIn .3s ease;
+  }
+  @keyframes fadeIn { from{opacity:0;transform:translateX(6px)} to{opacity:1;transform:translateX(0)} }
+  .event-item:hover { background: var(--surface2); }
+  .event-dot {
+    width: 7px; height: 7px;
+    border-radius: 50%;
+    margin-top: 4px;
+    flex-shrink: 0;
+  }
+  .event-set    .event-dot { background: var(--green); }
+  .event-del    .event-dot { background: var(--red); }
+  .event-expire .event-dot { background: var(--yellow); }
+  .event-hset   .event-dot { background: var(--purple); }
+  .event-xadd   .event-dot { background: var(--accent); }
+  .event-other  .event-dot { background: var(--text-muted); }
+  .event-time {
+    font-family: var(--mono);
+    color: var(--text-muted);
+    font-size: .68rem;
+    white-space: nowrap;
+  }
+  .event-body { flex: 1; min-width: 0; }
+  .event-key {
+    font-family: var(--mono);
+    font-weight: 600;
+    color: var(--text);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .event-op { color: var(--text-dim); font-size: .68rem; }
+  .log-controls {
+    display: flex;
+    gap: 6px;
+    padding: 6px 8px;
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+    background: var(--surface);
+  }
+  .log-controls button {
+    font-size: .7rem;
+    padding: 3px 8px;
+    border-radius: 4px;
+    border: 1px solid var(--border);
+    background: var(--surface2);
+    color: var(--text-dim);
+    cursor: pointer;
+  }
+  .log-controls button:hover { color: var(--text); border-color: var(--accent); }
+  #event-count {
+    margin-left: auto;
+    font-size: .7rem;
+    color: var(--text-muted);
+    align-self: center;
+  }
+  .empty-state {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100%;
+    color: var(--text-muted);
+    font-size: .82rem;
+    gap: 8px;
+    text-align: center;
+  }
+  .empty-icon { font-size: 2rem; opacity: .3; }
+
+  /* ── Raw Message Log ── */
+  #raw-panel {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    overflow: hidden;
+    min-height: 0;
+  }
+  #raw-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface);
+    flex-shrink: 0;
+  }
+  #raw-filter {
+    flex: 1;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    padding: 5px 10px;
+    border-radius: var(--radius);
+    font-family: var(--mono);
+    font-size: .8rem;
+  }
+  #raw-filter:focus { outline: none; border-color: var(--accent); }
+  #raw-count { font-size: .72rem; color: var(--text-muted); white-space: nowrap; }
+  #raw-log {
+    flex: 1;
+    overflow-y: auto;
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    min-height: 0;
+  }
+  .raw-entry {
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+  .raw-entry-header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    background: var(--surface);
+    font-size: .7rem;
+    color: var(--text-dim);
+    cursor: pointer;
+    user-select: none;
+  }
+  .raw-entry-header:hover { background: var(--surface2); }
+  .raw-seq { font-family: var(--mono); color: var(--text-muted); width: 40px; flex-shrink: 0; }
+  .raw-type-badge {
+    font-size: .62rem;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 3px;
+    text-transform: uppercase;
+    letter-spacing: .04em;
+    flex-shrink: 0;
+  }
+  .raw-type-connected   { background: rgba(34,197,94,.15);  color: var(--green); }
+  .raw-type-key-event   { background: rgba(99,102,241,.15); color: var(--accent); }
+  .raw-type-error       { background: rgba(239,68,68,.15);  color: var(--red); }
+  .raw-type-other       { background: rgba(148,163,184,.1); color: var(--text-muted); }
+  .raw-event-chip {
+    font-family: var(--mono);
+    font-size: .65rem;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--accent2);
+    padding: 1px 5px;
+    border-radius: 3px;
+  }
+  .raw-key-chip {
+    font-family: var(--mono);
+    font-size: .68rem;
+    color: var(--green);
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .raw-time { font-family: var(--mono); font-size: .65rem; color: var(--text-muted); margin-left: auto; flex-shrink: 0; }
+  .raw-copy-btn {
+    font-size: .65rem;
+    padding: 1px 6px;
+    border-radius: 3px;
+    border: 1px solid var(--border);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+  .raw-copy-btn:hover { color: var(--accent2); border-color: var(--accent2); }
+  .raw-entry-body {
+    padding: 8px 12px;
+    background: rgba(0,0,0,.25);
+    font-family: var(--mono);
+    font-size: .75rem;
+    line-height: 1.6;
+    white-space: pre;
+    overflow-x: auto;
+    display: none;
+  }
+  .raw-entry.expanded .raw-entry-body { display: block; }
+  /* JSON syntax colouring */
+  .jk { color: var(--accent2); }        /* key   */
+  .js { color: #86efac; }               /* string value */
+  .jn { color: var(--yellow); }         /* number */
+  .jb { color: var(--orange); }         /* bool */
+  .jz { color: var(--text-muted); }     /* null */
+  /* highlight well-known field values */
+  .jv-event  { color: #fb923c; font-weight:600; }   /* event value  */
+  .jv-key    { color: #4ade80; font-weight:600; }   /* key value    */
+  .jv-type   { color: #a78bfa; font-weight:600; }   /* type value   */
+
+  /* ── Connection buttons & modals (backend + Redis) ── */
+  #redis-btn, #backend-btn {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 12px;
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    cursor: pointer;
+    font-size: .78rem;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: border-color .2s;
+  }
+  #redis-btn:hover, #backend-btn:hover { border-color: var(--accent2); }
+  #redis-target, #backend-target { font-family: var(--mono); font-weight: 500; color: var(--text-dim); max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+  #redis-dot, #backend-dot {
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    flex-shrink: 0;
+    transition: background .3s;
+  }
+  #redis-dot.connected, #backend-dot.connected { background: var(--green); box-shadow: 0 0 6px var(--green); }
+  #redis-dot.error, #backend-dot.error { background: var(--red); }
+  #redis-modal-overlay, #backend-modal-overlay {
+    position: fixed;
+    inset: 0;
+    background: rgba(0,0,0,.6);
+    z-index: 500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  #redis-modal, #backend-modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow);
+    width: 380px;
+    max-width: calc(100vw - 40px);
+    padding: 20px;
+  }
+  #redis-modal h2, #backend-modal h2 {
+    font-size: .95rem;
+    margin-bottom: 4px;
+    color: var(--text);
+  }
+  #redis-modal .modal-sub, #backend-modal .modal-sub {
+    font-size: .75rem;
+    color: var(--text-dim);
+    margin-bottom: 14px;
+    line-height: 1.5;
+  }
+  #redis-modal-error, #backend-modal-error {
+    display: none;
+    font-size: .75rem;
+    color: var(--red);
+    background: rgba(239,68,68,.08);
+    border: 1px solid rgba(239,68,68,.3);
+    border-radius: 6px;
+    padding: 7px 10px;
+    margin-bottom: 10px;
+    word-break: break-word;
+  }
+  #redis-modal .modal-actions, #backend-modal .modal-actions {
+    display: flex;
+    gap: 8px;
+    justify-content: flex-end;
+    margin-top: 14px;
+  }
+
+  /* ── Misc ── */
+  .divider { height: 1px; background: var(--border); margin: 4px 0; }
+  .refresh-btn {
+    margin-left: auto;
+    background: none;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: .8rem;
+    padding: 2px 4px;
+  }
+  .refresh-btn:hover { color: var(--accent2); }
+  #key-list-empty {
+    padding: 20px;
+    text-align: center;
+    color: var(--text-muted);
+    font-size: .8rem;
+  }
+</style>
+</head>
+<body>
+
+<!-- Top Bar -->
+<div id="topbar">
+  <div class="logo">
+    <!-- Redis wordmark SVG from redis.io -->
+    <svg class="redis-wordmark" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 85 27" aria-label="Redis">
+      <path fill="#FF4438" fill-rule="evenodd" d="M75.29 13.813c0-2.968 2.2-4.69 4.947-4.69 2.052 0 3.884.99 4.763 3.444-.257 1.245-1.795 2.638-2.455 2.858-.55-1.173-1.172-1.869-1.758-1.869-.733 0-.77.513-.77 1.172 0 .467.134 1.155.295 1.983.243 1.25.548 2.82.548 4.43 0 2.93-2.052 5.092-5.203 5.092-2.885 0-4.48-1.892-5.19-4.913-1.885 3.377-4.641 4.913-6.754 4.913-3.302 0-4.08-2.441-4-4.917-1.328 2.345-3.882 4.917-6.331 4.917-2.501 0-3.384-2.177-3.182-4.712-1.498 2.791-4.208 4.712-6.82 4.712-2.836 0-4.239-2.252-3.785-5.044-1.907 2.344-5.458 5.044-9.149 5.044-4.209 0-6.04-2.27-6.258-5.114-2.031 3.256-4.77 5.224-8.03 5.224-4.709 0-6.393-4.187-6.638-7.611a111 111 0 0 1-6.113 7.464c-.256.257-.476.403-.732.403C1.832 26.6.11 22.862 0 21.47c.723-1.121 5.281-6.13 8.95-10.161 1.29-1.417 2.471-2.714 3.336-3.679-2.247.678-4.564 2.03-7.486 4.132-.513.366-1.942-2.968-1.906-5.533 3.371-2.49 8.5-4.066 12.64-4.066 5.79 0 9.123 3.224 9.123 7.694 0 3.737-3.114 7.84-7.657 7.987-2.362.061-3.876-1.265-4.65-2.902.092 2.532 1.409 5.65 4.943 5.65 3.853 0 5.704-2.326 8.463-5.795q.269-.339.55-.69c2.345-2.895 5.056-5.46 9.013-5.46 2.418 0 4.067 1.503 4.067 3.774 0 2.748-3.224 6.558-7.73 6.558-.77 0-1.472-.101-2.064-.301q-.024.173-.025.338c0 1.282.476 2.052 2.565 2.052 3.077 0 5.971-1.832 9.489-6.119 3.444-4.213 6.045-6.045 8.793-6.045 1.855 0 3.262 1.005 3.883 2.698C57.98 6.283 61.104 2.514 63.75 0c2.601 1.1 4.47 3.26 3.957 3.7-1.942 1.76-8.427 8.83-10.991 13.044-.66 1.099-1.283 2.308-1.283 2.894 0 .55.33.733.696.733 1.76 0 5.289-4.156 8.336-7.746 1.138-1.34 2.209-2.602 3.095-3.539 2.052.843 4.14 2.638 3.627 3.261-2.71 3.224-4.762 5.862-4.762 7.364 0 .403.146.66.696.66 1.026 0 1.978-.916 3.554-2.858.33-.403.732-.403.989.22.696 1.685 1.722 2.601 2.528 2.601.952 0 1.429-.843 1.429-2.125 0-.876-.107-1.895-.2-2.772-.069-.664-.13-1.246-.13-1.624m-59.096-.477c1.942 0 4.067-1.062 4.067-3.224 0-1.312-.814-2.521-2.99-2.89l-.342.535c-1.106 1.729-2.149 3.359-3.2 4.953.63.354 1.427.626 2.465.626m19.638.66c0-.587-.367-.99-.953-.99-1.47 0-3.687 2.063-4.73 4.055.385.15.837.232 1.323.232 2.601 0 4.36-1.978 4.36-3.297m9.636 5.312c0 .66.366 1.1 1.135 1.1 2.382 0 5.35-4.324 5.35-6.083 0-.732-.403-1.172-1.063-1.172-2.162 0-5.422 4.103-5.422 6.155M76.06 6.082c-.843 1.392-2.125 2.968-2.601 3.444-2.199-.916-4.25-2.748-3.957-3.26.806-1.43 2.125-2.968 2.601-3.445 2.198.916 4.25 2.785 3.957 3.261" clip-rule="evenodd"/>
+    </svg>
+    <span class="brand-sep">|</span>
+    <span class="brand-label">Dashboard</span>
+  </div>
+  <div id="ws-status">
+    <div id="ws-dot"></div>
+    <span id="ws-label">Disconnected</span>
+  </div>
+  <div class="spacer"></div>
+  <button id="backend-btn" onclick="openBackendModal()" title="Quarkus backend this dashboard talks to">
+    <span id="backend-dot"></span>
+    <span>Backend:</span>
+    <span id="backend-target">not set</span>
+  </button>
+  <button id="redis-btn" onclick="openRedisModal()" title="Redis endpoint the backend monitors">
+    <span id="redis-dot"></span>
+    <span>Redis:</span>
+    <span id="redis-target">not connected</span>
+  </button>
+</div>
+
+<!-- Backend Connection Modal -->
+<div id="backend-modal-overlay" style="display:none">
+  <div id="backend-modal">
+    <h2>Quarkus Backend</h2>
+    <div class="modal-sub">IP address / host name and port of the Quarkus backend (the server started with <b>mvn quarkus:dev</b>, default port 8080). The dashboard sends REST calls and opens the live-event WebSocket against it.</div>
+    <div id="backend-modal-error"></div>
+    <div class="form-group">
+      <label>Backend host:port</label>
+      <input type="text" id="backend-host" placeholder="e.g. localhost:8080 or 10.0.0.5:8080">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="backend-cancel-btn" onclick="closeBackendModal()">Cancel</button>
+      <button class="btn btn-primary" id="backend-connect-btn" onclick="submitBackendConnection()">Connect to Backend</button>
+    </div>
+  </div>
+</div>
+
+<!-- Redis Connection Modal -->
+<div id="redis-modal-overlay" style="display:none">
+  <div id="redis-modal">
+    <h2>Redis Connection</h2>
+    <div class="modal-sub">Endpoint the backend will monitor. You can change it at any time — monitoring switches over immediately.</div>
+    <div id="redis-modal-error"></div>
+    <div class="form-group">
+      <label>Host / URL</label>
+      <input type="text" id="redis-host" placeholder="e.g. localhost or redis-12345.cloud.redislabs.com">
+    </div>
+    <div class="form-group">
+      <label>Port</label>
+      <input type="number" id="redis-port" value="6379" min="1" max="65535">
+    </div>
+    <div class="form-group">
+      <label>Username (optional, ACL)</label>
+      <input type="text" id="redis-username" placeholder="leave blank for password-only or no auth">
+    </div>
+    <div class="form-group">
+      <label>Password (optional)</label>
+      <input type="password" id="redis-password" placeholder="leave blank for no auth">
+    </div>
+    <div class="modal-actions">
+      <button class="btn" id="redis-cancel-btn" onclick="closeRedisModal()">Cancel</button>
+      <button class="btn btn-primary" id="redis-connect-btn" onclick="submitRedisConnection()">Connect to Redis</button>
+    </div>
+  </div>
+</div>
+
+<!-- Main Layout -->
+<div id="app">
+
+  <!-- Left: Key List -->
+  <div class="panel" id="left-panel">
+    <div class="panel-header">
+      Keys
+      <span style="font-size:.65rem;color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0">max 500</span>
+      <button class="refresh-btn" id="keys-refresh-btn" onclick="loadRecentKeys(500)"
+              title="Fetch the 500 most recently active keys from the Redis database">⟳ 500</button>
+      <span class="count-badge" id="key-count">0</span>
+    </div>
+    <input id="key-search" type="text" placeholder="Search keys…" oninput="filterKeys()">
+    <div class="panel-body" id="key-list"><div id="key-list-empty" style="padding:16px;text-align:center;color:var(--text-muted);font-size:.78rem">Connect to see live keys…</div></div>
+  </div>
+
+  <!-- Center: Tabs -->
+  <div id="center-panel">
+    <div class="tabs">
+      <div class="tab active" onclick="switchTab('viewer')">Viewer</div>
+      <div class="tab" onclick="switchTab('write')">Write</div>
+      <div class="tab" onclick="switchTab('dashboard')">Analytics</div>
+      <div class="tab" onclick="switchTab('raw')">Raw <span id="raw-count-badge" style="font-size:.65rem;opacity:.7">0</span></div>
+    </div>
+
+    <!-- Viewer Tab -->
+    <div class="tab-content active" id="tab-viewer">
+      <div id="viewer-panel" class="empty">
+        <div class="empty-icon">🗄️</div>
+        <span>Select a key to inspect its value</span>
+      </div>
+    </div>
+
+    <!-- Write Tab -->
+    <div class="tab-content" id="tab-write">
+      <div id="write-panel">
+        <div class="form-section">
+          <h3>Data Type</h3>
+          <div class="type-selector">
+            <button class="type-btn active" data-type="string" onclick="selectType('string')">String</button>
+            <button class="type-btn" data-type="hash"   onclick="selectType('hash')">Hash</button>
+            <button class="type-btn" data-type="list"   onclick="selectType('list')">List</button>
+            <button class="type-btn" data-type="set"    onclick="selectType('set')">Set</button>
+            <button class="type-btn" data-type="zset"   onclick="selectType('zset')">Sorted Set</button>
+            <button class="type-btn" data-type="stream" onclick="selectType('stream')">Stream</button>
+          </div>
+        </div>
+
+        <!-- String Form -->
+        <div id="form-string">
+          <div class="form-section"><h3>String</h3></div>
+          <div class="form-group">
+            <label>Key</label>
+            <input type="text" id="str-key" placeholder="e.g. user:42:name">
+          </div>
+          <div class="form-group">
+            <label>Value</label>
+            <textarea id="str-value" placeholder="Hello, Redis!"></textarea>
+          </div>
+          <div class="form-group">
+            <label>TTL (seconds, 0 = no expiry)</label>
+            <input type="number" id="str-ttl" value="0" min="0">
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn" onclick="templateStr('counter')">Counter template</button>
+            <button class="btn" onclick="templateStr('session')">Session template</button>
+            <button class="btn" onclick="templateStr('config')">Config template</button>
+          </div>
+          <button class="submit-btn" onclick="writeString()">SET Key</button>
+        </div>
+
+        <!-- Hash Form -->
+        <div id="form-hash" style="display:none">
+          <div class="form-section"><h3>Hash</h3></div>
+          <div class="form-group">
+            <label>Key</label>
+            <input type="text" id="hash-key" placeholder="e.g. user:42">
+          </div>
+          <div class="form-group">
+            <label>Fields</label>
+            <div id="hash-fields">
+              <div class="kv-row">
+                <input type="text" placeholder="field" class="hf-field">
+                <input type="text" placeholder="value" class="hf-value">
+                <button class="remove-btn rm" onclick="removeKvRow(this)">✕</button>
+              </div>
+            </div>
+            <button class="add-field-btn" onclick="addHashField()">+ Add field</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn" onclick="templateHash('user')">User template</button>
+            <button class="btn" onclick="templateHash('product')">Product template</button>
+            <button class="btn" onclick="templateHash('session')">Session template</button>
+          </div>
+          <button class="submit-btn" onclick="writeHash()">HSET Key</button>
+        </div>
+
+        <!-- List Form -->
+        <div id="form-list" style="display:none">
+          <div class="form-section"><h3>List</h3></div>
+          <div class="form-group">
+            <label>Key</label>
+            <input type="text" id="list-key" placeholder="e.g. queue:jobs">
+          </div>
+          <div class="form-group">
+            <label>Values (one per line)</label>
+            <textarea id="list-values" placeholder="job:1&#10;job:2&#10;job:3" rows="4"></textarea>
+          </div>
+          <div class="form-group">
+            <label>Push Direction</label>
+            <select id="list-dir">
+              <option value="right">Right (RPUSH) — tail</option>
+              <option value="left">Left (LPUSH) — head</option>
+            </select>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn" onclick="templateList('queue')">Job queue template</button>
+            <button class="btn" onclick="templateList('log')">Log entries template</button>
+          </div>
+          <button class="submit-btn" onclick="writeList()">RPUSH / LPUSH</button>
+        </div>
+
+        <!-- Set Form -->
+        <div id="form-set" style="display:none">
+          <div class="form-section"><h3>Set</h3></div>
+          <div class="form-group">
+            <label>Key</label>
+            <input type="text" id="set-key" placeholder="e.g. tags:article:42">
+          </div>
+          <div class="form-group">
+            <label>Members (one per line)</label>
+            <textarea id="set-members" placeholder="redis&#10;cache&#10;nosql" rows="4"></textarea>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn" onclick="templateSet('tags')">Tags template</button>
+            <button class="btn" onclick="templateSet('permissions')">Permissions template</button>
+          </div>
+          <button class="submit-btn" onclick="writeSet()">SADD</button>
+        </div>
+
+        <!-- Sorted Set Form -->
+        <div id="form-zset" style="display:none">
+          <div class="form-section"><h3>Sorted Set</h3></div>
+          <div class="form-group">
+            <label>Key</label>
+            <input type="text" id="zset-key" placeholder="e.g. leaderboard:global">
+          </div>
+          <div class="form-group">
+            <label>Members (score : member, one per line)</label>
+            <textarea id="zset-members" placeholder="100 : alice&#10;250 : bob&#10;75 : carol" rows="4"></textarea>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn" onclick="templateZset('leaderboard')">Leaderboard template</button>
+            <button class="btn" onclick="templateZset('priority')">Priority queue template</button>
+          </div>
+          <button class="submit-btn" onclick="writeZset()">ZADD</button>
+        </div>
+
+        <!-- Stream Form -->
+        <div id="form-stream" style="display:none">
+          <div class="form-section"><h3>Stream</h3></div>
+          <div class="form-group">
+            <label>Stream Key</label>
+            <input type="text" id="stream-key" placeholder="e.g. events:orders">
+          </div>
+          <div class="form-group">
+            <label>Fields</label>
+            <div id="stream-fields">
+              <div class="kv-row">
+                <input type="text" placeholder="field" class="sf-field">
+                <input type="text" placeholder="value" class="sf-value">
+                <button class="remove-btn rm" onclick="removeKvRow(this)">✕</button>
+              </div>
+            </div>
+            <button class="add-field-btn" onclick="addStreamField()">+ Add field</button>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+            <button class="btn" onclick="templateStream('order')">Order event template</button>
+            <button class="btn" onclick="templateStream('sensor')">Sensor template</button>
+            <button class="btn" onclick="templateStream('log')">Log entry template</button>
+          </div>
+          <button class="submit-btn" onclick="writeStream()">XADD</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Dashboard Tab -->
+    <div class="tab-content" id="tab-dashboard">
+      <div id="dashboard-panel">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <div class="stat-val" id="stat-total-keys">0</div>
+            <div class="stat-label">Total Keys</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" id="stat-events">0</div>
+            <div class="stat-label">Events/session</div>
+          </div>
+          <div class="stat-card">
+            <div class="stat-val" id="stat-ops-min">0</div>
+            <div class="stat-label">Ops / min</div>
+          </div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-title">Keys by Type</div>
+          <div class="bar-chart" id="type-chart"></div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-title">Event Activity (last 20 ticks)</div>
+          <div class="sparkline-row" id="sparkline"></div>
+        </div>
+
+        <div class="chart-card">
+          <div class="chart-title">Top Operations</div>
+          <div class="bar-chart" id="ops-chart"></div>
+        </div>
+      </div>
+    </div>
+    <!-- Raw Messages Tab -->
+    <div class="tab-content" id="tab-raw">
+      <div id="raw-panel">
+        <div id="raw-toolbar">
+          <input id="raw-filter" type="text" placeholder="Filter by key, event, type, channel…" oninput="renderRawLog()">
+          <button class="btn" onclick="rawAutoScroll=!rawAutoScroll;this.style.color=rawAutoScroll?'var(--accent2)':''" style="color:var(--accent2)">↓ Auto</button>
+          <button class="btn" onclick="clearRawLog()">Clear</button>
+          <span id="raw-count">0 / 0</span>
+        </div>
+        <div id="raw-log">
+          <div style="padding:20px;text-align:center;color:var(--text-muted);font-size:.8rem">
+            Raw WebSocket messages will appear here…
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Right: Event Log -->
+  <div class="panel" id="right-panel">
+    <div class="panel-header">
+      Live Events
+      <span class="count-badge" id="event-count-badge">0</span>
+    </div>
+    <div id="event-log">
+      <div class="empty-state" id="log-empty">
+        <div class="empty-icon">📡</div>
+        <span>Connect to start<br>receiving events</span>
+      </div>
+    </div>
+    <div class="log-controls">
+      <button onclick="pauseLog()">⏸ Pause</button>
+      <button onclick="clearLog()">🗑 Clear</button>
+      <span id="event-count">0 events</span>
+    </div>
+  </div>
+</div>
+
+<div class="toast-container" id="toasts"></div>
+
+<script>
+// ── State ───────────────────────────────────────────────────────────────────
+let ws = null;
+let wsConnected = false;
+let logPaused = false;
+// keyMap: key → { type, lastEvent, seenAt }  — populated from WebSocket events only
+let keyMap = new Map();
+let selectedKey = null;
+let totalEvents = 0;
+let opCounts = {};
+let sparkData = new Array(20).fill(0);
+let sparkTick = 0;
+let sparkIntervalId = null;
+let baseUrl = '';
+
+// ── Backend host state ──────────────────────────────────────────────────────
+// The Quarkus backend host:port, set through the Backend dialog on first start
+// and remembered in localStorage for subsequent visits.
+// (guarded: sandboxed origins throw SecurityError on localStorage access)
+function storageGet(k)    { try { return localStorage.getItem(k); } catch { return null; } }
+function storageSet(k, v) { try { localStorage.setItem(k, v); } catch { /* not persisted */ } }
+let backendHost = storageGet('datamon.backendHost') || '';
+
+// ── Utilities ───────────────────────────────────────────────────────────────
+function getServer() {
+  return 'http://' + backendHost;
+}
+function getWsServer() {
+  const proto = window.location.protocol === 'https:' ? 'wss' : 'ws';
+  return `${proto}://${backendHost}`;
+}
+
+// Turns a low-level fetch failure (the browser's opaque "Failed to fetch")
+// into an actionable diagnosis. A request that fails at this level never got
+// an HTTP response at all, so the cause is environmental.
+function describeNetworkFailure(url) {
+  const causes = [
+    `the Quarkus backend is not running at ${url.replace(/\/api\/.*$/, '')} (start it with "mvn quarkus:dev" and verify with: curl ${url})`,
+    'wrong backend host or port',
+    'a firewall or VPN is blocking the connection'
+  ];
+  if (window.location.protocol === 'file:') {
+    causes.push('this page is opened via file:// — Safari blocks all fetch() calls from file:// pages (use Chrome/Firefox, or serve the page over HTTP)');
+  }
+  if (window.location.protocol === 'https:') {
+    causes.push('this page is served over HTTPS but the backend is plain HTTP — browsers block such mixed-content requests');
+  }
+  return `No HTTP response from ${url} — the request failed before reaching the server. ` +
+         `Possible causes: ${causes.map((c, i) => `(${i + 1}) ${c}`).join('; ')}.`;
+}
+
+// Appends a troubleshooting hint to Redis connection errors reported by the
+// backend, based on well-known Redis error strings.
+function redisErrorHint(message) {
+  const m = (message || '').toLowerCase();
+  if (m.includes('wrongpass'))
+    return ' Hint: Redis rejected the credentials (WRONGPASS) — the password (or username/password pair) is incorrect.';
+  if (m.includes('noauth'))
+    return ' Hint: this Redis requires authentication (NOAUTH) — fill in the password field.';
+  if (m.includes('noperm'))
+    return ' Hint: the ACL user is valid but lacks permissions (NOPERM) — use a user allowed to run PING/CONFIG commands.';
+  if (m.includes('unknownhost') || m.includes('failed to create socket') || m.includes('unresolved'))
+    return ' Hint: the host name could not be resolved or the TCP connection failed — check the Redis host spelling, port, and network/firewall reachability from the BACKEND machine (not this browser).';
+  if (m.includes('timed out') || m.includes('timeout'))
+    return ' Hint: connection timed out — the host resolves but nothing answered on that port; check the port number and firewall rules between the backend machine and Redis.';
+  if (m.includes('connection refused'))
+    return ' Hint: the machine is reachable but nothing is listening on that port — is Redis running, and is the port correct?';
+  return '';
+}
+function toast(msg, type = 'info') {
+  const el = document.createElement('div');
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  document.getElementById('toasts').appendChild(el);
+  setTimeout(() => el.remove(), 3000);
+}
+function fmtTime(iso) {
+  if (!iso) return '--:--:--';
+  // Java Instant uses nanosecond precision (.123456789Z); JS Date only parses up to milliseconds (.123Z).
+  // Strip sub-millisecond digits so Date.parse succeeds.
+  const normalized = iso.replace(/(\.\d{3})\d+/, '$1');
+  const d = new Date(normalized);
+  if (isNaN(d.getTime())) return '--:--:--';
+  return d.toLocaleTimeString('en', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+}
+function fmtTtl(ttl) {
+  if (ttl < 0) return '∞';
+  if (ttl < 60) return `${ttl}s`;
+  if (ttl < 3600) return `${Math.floor(ttl/60)}m`;
+  return `${Math.floor(ttl/3600)}h`;
+}
+async function apiFetch(path, opts = {}) {
+  const url = getServer() + path;
+  let res;
+  try {
+    res = await fetch(url, { headers: { 'Content-Type': 'application/json' }, ...opts });
+  } catch (e) {
+    // fetch() rejected: no HTTP response at all (network / CORS / mixed content)
+    throw new Error(describeNetworkFailure(url));
+  }
+  const text = await res.text();
+  let data = null;
+  try { data = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
+  if (!res.ok) {
+    const detail = (data && data.error) ? data.error : (text || res.statusText || 'no response body');
+    throw new Error(`Backend responded HTTP ${res.status} to ${opts.method || 'GET'} ${path}: ${detail}`);
+  }
+  return data;
+}
+
+// ── WebSocket ────────────────────────────────────────────────────────────────
+function connectWs() {
+  if (!backendHost) { openBackendModal(); return; }
+  if (ws) { ws.close(); ws = null; }
+  const wsUrl = getWsServer() + '/be2redis';
+  setWsStatus('connecting', 'Connecting…');
+  let opened = false;
+  ws = new WebSocket(wsUrl);
+
+  ws.onopen = () => {
+    opened = true;
+    setWsStatus('connected', 'Connected');
+    toast('WebSocket connected', 'success');
+    if (sparkIntervalId) clearInterval(sparkIntervalId);
+    sparkIntervalId = setInterval(tickSparkline, 3000);
+    // Backend is reachable — check which Redis endpoint (if any) it monitors.
+    refreshRedisStatus(true);
+  };
+
+  // Push raw frames into a queue; a fixed-interval timer drains the queue in
+  // batches so the main thread is never blocked by high-frequency event floods.
+  ws.onmessage = ({ data }) => { _rawQueue.push(data); scheduleBatch(); };
+
+  ws.onerror = () => setWsStatus('error', 'Error');
+
+  ws.onclose = () => {
+    setWsStatus('', 'Disconnected');
+    wsConnected = false;
+    if (sparkIntervalId) { clearInterval(sparkIntervalId); sparkIntervalId = null; }
+    if (!opened) {
+      // The socket never established: same root causes as a failed fetch.
+      toast(`Live-event WebSocket to ${wsUrl} failed to connect — the backend at ` +
+            `${backendHost} is unreachable (not running, wrong host/port, or blocked ` +
+            `by firewall). Open the Backend dialog to fix the address.`, 'error');
+    }
+  };
+}
+
+function setWsStatus(state, label) {
+  const dot = document.getElementById('ws-dot');
+  const lbl = document.getElementById('ws-label');
+  dot.className = state;
+  lbl.textContent = label;
+  wsConnected = state === 'connected';
+  // Mirror backend reachability on the Backend chip
+  const backendDot = document.getElementById('backend-dot');
+  backendDot.className = state === 'connected' ? 'connected'
+                       : state === 'error' ? 'error' : '';
+}
+
+// ── Batch message processor ──────────────────────────────────────────────────
+// Raw WS frames are queued here; drained every BATCH_MS milliseconds so the
+// main thread is never monopolised by high-frequency Redis event floods.
+let _rawQueue    = [];
+let _batchTimer  = null;
+const BATCH_MS   = 80;   // drain interval — ~12 render cycles/sec max
+const MAX_LOG_SHOW = 25; // max new rows added to the Live Events log per batch
+const LOG_MAX    = 1500; // Live Events & Raw tab cap: oldest entries evicted beyond this
+
+function scheduleBatch() {
+  if (!_batchTimer) _batchTimer = setTimeout(drainQueue, BATCH_MS);
+}
+
+function drainQueue() {
+  _batchTimer = null;
+  if (!_rawQueue.length) return;
+
+  // Grab everything queued since the last drain
+  const frames = _rawQueue.splice(0);
+
+  let newEvents  = 0;
+  const logMsgs  = [];   // candidate messages for the Live Events log
+  const rawMsgs  = [];   // all parsed messages → Raw tab
+  let viewerDirty = false;
+
+  for (const raw of frames) {
+    let msg;
+    try { msg = JSON.parse(raw); } catch { continue; }
+
+    rawMsgs.push(msg);   // capture every message for the Raw tab
+
+    if (msg.type === 'connected') {
+      // Show the connection banner once in the log
+      if (!logPaused) logMsgs.push(msg);
+      continue;
+    }
+    if (msg.type === 'redis-target-changed') {
+      // Monitoring was pointed at a different Redis endpoint (possibly from
+      // another browser tab): reset per-database state and refresh the label.
+      if (!logPaused) logMsgs.push(msg);
+      handleRedisTargetChanged(msg);
+      continue;
+    }
+    if (msg.type !== 'redis-key-event') continue;
+
+    newEvents++;
+    const op = (msg.event || 'unknown').toLowerCase();
+    opCounts[op] = (opCounts[op] || 0) + 1;
+    sparkTick++;
+
+    // Update keyMap (pure JS Map — no DOM, safe to do for every event)
+    if (msg.key) updateKeyMapOnly(msg.key, op);
+
+    // Track whether the currently-viewed key was touched
+    if (selectedKey && msg.key === selectedKey) viewerDirty = true;
+
+    if (!logPaused) logMsgs.push(msg);
+  }
+
+  // ── DOM updates (done once per batch) ────────────────────────────────────
+
+  if (newEvents > 0) {
+    totalEvents += newEvents;
+    document.getElementById('stat-events').textContent        = totalEvents;
+    document.getElementById('event-count-badge').textContent  = totalEvents;
+    document.getElementById('event-count').textContent        = `${totalEvents} events`;
+    updateDashboard();
+  }
+
+  // Flush at most MAX_LOG_SHOW of the most-recent messages to the log DOM
+  if (logMsgs.length > 0) {
+    flushToEventLog(logMsgs.slice(-MAX_LOG_SHOW));
+  }
+
+  // Push all parsed messages to the Raw tab ring buffer
+  if (rawMsgs.length > 0) pushRawMessages(rawMsgs);
+
+  // Refresh key list and viewer (both are already debounced internally)
+  scheduleKeyListRender();
+  if (viewerDirty) debounceViewKey(selectedKey);
+}
+
+let viewDebounce = null;
+function debounceViewKey(key) {
+  clearTimeout(viewDebounce);
+  viewDebounce = setTimeout(() => viewKey(key), 500);
+}
+
+// ── Event Log ────────────────────────────────────────────────────────────────
+
+// Appends an array of messages to the live log in a single DocumentFragment
+// flush — one reflow instead of N.
+function flushToEventLog(msgs) {
+  if (!msgs.length) return;
+  const log   = document.getElementById('event-log');
+  const empty = document.getElementById('log-empty');
+  if (empty) empty.remove();
+
+  const frag = document.createDocumentFragment();
+  for (const msg of msgs) {
+    const op  = (msg.event || 'other').toLowerCase();
+    const cls = ['set','del','expire','hset','xadd','new'].includes(op)
+                  ? `event-${op}` : 'event-other';
+    const item = document.createElement('div');
+    item.className = `event-item ${cls}`;
+    item.innerHTML =
+      `<div class="event-dot"></div>` +
+      `<div class="event-body">` +
+        `<div class="event-key">${escHtml(msg.key || '')}</div>` +
+        `<div class="event-op">${escHtml(op)} · ${fmtTime(msg.emittedAt)}</div>` +
+      `</div>`;
+    frag.appendChild(item);
+  }
+  log.appendChild(frag);           // single reflow
+  log.scrollTop = log.scrollHeight;
+
+  // Trim oldest entries — keep at most LOG_MAX rows
+  while (log.children.length > LOG_MAX) log.removeChild(log.firstChild);
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+function pauseLog() { logPaused = !logPaused; }
+function clearLog() {
+  document.getElementById('event-log').innerHTML =
+    '<div class="empty-state" id="log-empty"><div class="empty-icon">📡</div><span>Log cleared</span></div>';
+  totalEvents = 0;
+  opCounts = {};
+  document.getElementById('stat-events').textContent = 0;
+  document.getElementById('event-count-badge').textContent = 0;
+  document.getElementById('event-count').textContent = '0 events';
+}
+
+// ── Key Map — driven entirely by WebSocket events ────────────────────────────
+
+// Infer Redis data type from the keyspace event name
+function inferType(event) {
+  const m = {
+    set:'string', setex:'string', setnx:'string', getset:'string',
+    append:'string', incr:'string', decr:'string', incrby:'string',
+    decrby:'string', incrbyfloat:'string', mset:'string',
+    hset:'hash', hmset:'hash', hincrby:'hash', hincrbyfloat:'hash', hdel:'hash',
+    lpush:'list', rpush:'list', lpushx:'list', rpushx:'list',
+    lset:'list', linsert:'list', ltrim:'list', lrem:'list',
+    sadd:'set', srem:'set', smove:'set', spop:'set',
+    zadd:'zset', zincrby:'zset', zrem:'zset', zpopmin:'zset', zpopmax:'zset',
+    xadd:'stream', xtrim:'stream', xdel:'stream', xsetid:'stream',
+  };
+  return m[event] || null;
+}
+
+const KEY_LIMIT = 500;
+
+// Commands that mean the key no longer exists in Redis
+const DELETE_CMDS = new Set(['del', 'expired', 'rename_from', 'copy_to', 'move']);
+
+// Pure Map update — no DOM touch, safe to call for every event inside drainQueue()
+function updateKeyMapOnly(key, cmd) {
+  if (DELETE_CMDS.has(cmd)) {
+    keyMap.delete(key);
+  } else if (cmd && cmd !== 'new') {
+    const existing = keyMap.get(key);
+    const type = inferType(cmd) || (existing && existing.type) || '?';
+    keyMap.set(key, { type, lastEvent: cmd, seenAt: Date.now() });
+    if (keyMap.size > KEY_LIMIT) {
+      let oldestKey = null, oldestTs = Infinity;
+      for (const [k, v] of keyMap) {
+        if (v.seenAt < oldestTs) { oldestTs = v.seenAt; oldestKey = k; }
+      }
+      if (oldestKey !== null) keyMap.delete(oldestKey);
+    }
+  }
+}
+
+// Update keyMap from a single WebSocket keyspace event, then schedule a re-render
+// (kept for external callers such as deleteKey)
+function updateKeyFromEvent(key, event) {
+  const cmd = (event || '').toLowerCase();
+
+  if (DELETE_CMDS.has(cmd)) {
+    // Key was deleted / renamed away / expired — remove it from the panel
+    keyMap.delete(key);
+  } else if (cmd && cmd !== 'new') {
+    // 'new' is always paired with the real write command; skip it to avoid a
+    // brief '?' type flash before the paired command arrives.
+    const existing = keyMap.get(key);
+    const type = inferType(cmd) || (existing && existing.type) || '?';
+    keyMap.set(key, { type, lastEvent: cmd, seenAt: Date.now() });
+
+    // Enforce 500-entry cap: evict the single oldest entry when over the limit
+    if (keyMap.size > KEY_LIMIT) {
+      let oldestKey = null, oldestTs = Infinity;
+      for (const [k, v] of keyMap) {
+        if (v.seenAt < oldestTs) { oldestTs = v.seenAt; oldestKey = k; }
+      }
+      if (oldestKey !== null) keyMap.delete(oldestKey);
+    }
+  }
+  scheduleKeyListRender();
+}
+
+// Debounced render — at most once per 120 ms so rapid-fire events don't stall the browser
+let _keyRenderTimer = null;
+function scheduleKeyListRender() {
+  if (_keyRenderTimer) return;
+  _keyRenderTimer = setTimeout(() => {
+    _keyRenderTimer = null;
+    renderKeyList();
+    const n = keyMap.size;
+    document.getElementById('key-count').textContent = n;
+    document.getElementById('stat-total-keys').textContent = n;
+    updateTypeChart([...keyMap.values()]);
+  }, 120);
+}
+
+function renderKeyList() {
+  const list = document.getElementById('key-list');
+  const q = document.getElementById('key-search').value.toLowerCase();
+
+  // Sort newest-first; keyMap is already capped at KEY_LIMIT entries
+  let entries = [...keyMap.entries()]
+    .map(([key, info]) => ({ key, ...info }))
+    .sort((a, b) => b.seenAt - a.seenAt);
+
+  if (q) entries = entries.filter(e => e.key.toLowerCase().includes(q));
+
+  if (!entries.length) {
+    list.innerHTML = '<div id="key-list-empty">Waiting for events…</div>';
+    return;
+  }
+
+  const rows = entries.map(e => {
+    const typeClass = e.type && e.type !== '?' ? e.type : 'other';
+    const active = selectedKey === e.key ? ' active' : '';
+    const safe = escHtml(e.key);
+    return `<div class="key-item${active}" onclick="viewKey('${safe}')">` +
+      `<span class="type-badge type-${typeClass}">${e.type || '?'}</span>` +
+      `<span class="key-name" title="${safe}">${safe}</span>` +
+      `<span class="key-ttl op-badge">${escHtml(e.lastEvent || '')}</span>` +
+      `</div>`;
+  }).join('');
+
+  // Append a footer note when at the cap so the user knows older keys rolled off
+  const capNote = keyMap.size >= KEY_LIMIT && !q
+    ? `<div style="padding:6px 8px;font-size:.68rem;color:var(--text-muted);text-align:center;border-top:1px solid var(--border)">` +
+      `Showing ${KEY_LIMIT} most-recent keys</div>`
+    : '';
+
+  list.innerHTML = rows + capNote;
+}
+
+function filterKeys() { renderKeyList(); }
+
+// ── Key Viewer ────────────────────────────────────────────────────────────────
+async function viewKey(key) {
+  selectedKey = key;
+  renderKeyList();
+  switchTab('viewer');
+  const panel = document.getElementById('viewer-panel');
+  panel.className = '';
+  panel.innerHTML = '<div style="color:var(--text-muted);padding:20px">Loading…</div>';
+  try {
+    const d = await apiFetch(`/api/redis/key/${encodeURIComponent(key)}`);
+    renderViewer(d);
+  } catch (e) {
+    panel.innerHTML = `<div style="color:var(--red);padding:20px">Error: ${escHtml(e.message)}</div>`;
+  }
+}
+
+function renderViewer(d) {
+  const panel = document.getElementById('viewer-panel');
+  const ttlHtml = `<span class="meta-chip">TTL: ${fmtTtl(d.ttl)}</span>`;
+  const typeHtml = `<span class="type-badge type-${d.type}">${d.type}</span>`;
+
+  let valueHtml = '';
+  switch (d.type) {
+    case 'string':
+      valueHtml = `<div class="viewer-value">${escHtml(d.value)}</div>`;
+      break;
+    case 'hash': {
+      const rows = Object.entries(d.value || {}).map(([f,v]) =>
+        `<tr><td>${escHtml(f)}</td><td>${escHtml(v)}</td><td class="action-col">
+          <button class="remove-btn" onclick="deleteHashField('${escHtml(d.key)}','${escHtml(f)}')">✕</button></td></tr>`).join('');
+      valueHtml = `<div style="overflow:auto;flex:1"><table class="data-table">
+        <thead><tr><th>Field</th><th>Value</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
+      break;
+    }
+    case 'list': {
+      const rows = (d.value||[]).map((v,i) =>
+        `<tr><td style="color:var(--text-muted);width:40px">${i}</td><td>${escHtml(v)}</td></tr>`).join('');
+      valueHtml = `<div style="overflow:auto;flex:1"><table class="data-table">
+        <thead><tr><th>#</th><th>Value</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
+      break;
+    }
+    case 'set': {
+      const rows = (d.value||[]).map(v =>
+        `<tr><td>${escHtml(v)}</td><td class="action-col">
+          <button class="remove-btn" onclick="removeSetMember('${escHtml(d.key)}','${escHtml(v)}')">✕</button></td></tr>`).join('');
+      valueHtml = `<div style="overflow:auto;flex:1"><table class="data-table">
+        <thead><tr><th>Member</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
+      break;
+    }
+    case 'zset': {
+      const rows = (d.value||[]).map(e =>
+        `<tr><td>${escHtml(e.member)}</td><td class="score-col">${e.score}</td><td class="action-col">
+          <button class="remove-btn" onclick="removeZSetMember('${escHtml(d.key)}','${escHtml(e.member)}')">✕</button></td></tr>`).join('');
+      valueHtml = `<div style="overflow:auto;flex:1"><table class="data-table">
+        <thead><tr><th>Member</th><th>Score</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
+      break;
+    }
+    case 'stream': {
+      const rows = (d.value||[]).map(e => {
+        const fields = Object.entries(e.fields||{}).map(([k,v])=>`${escHtml(k)}: ${escHtml(v)}`).join(', ');
+        return `<tr><td style="color:var(--accent2)">${escHtml(e.id)}</td><td>${fields}</td></tr>`;
+      }).join('');
+      valueHtml = `<div style="overflow:auto;flex:1"><table class="data-table">
+        <thead><tr><th>ID</th><th>Fields</th></tr></thead>
+        <tbody>${rows}</tbody></table></div>`;
+      break;
+    }
+    default:
+      valueHtml = `<div class="viewer-value">${escHtml(JSON.stringify(d.value,null,2))}</div>`;
+  }
+
+  panel.innerHTML = `
+    <div class="viewer-header">
+      ${typeHtml}
+      <span class="viewer-key-name">${escHtml(d.key)}</span>
+    </div>
+    <div class="viewer-meta">${ttlHtml}</div>
+    <div class="viewer-actions">
+      <button class="btn" onclick="viewKey('${escHtml(d.key)}')">↻ Refresh</button>
+      <button class="btn" onclick="showSetTtl('${escHtml(d.key)}')">⏱ Set TTL</button>
+      <button class="btn btn-danger" onclick="deleteKey('${escHtml(d.key)}')">🗑 Delete</button>
+    </div>
+    ${valueHtml}`;
+}
+
+async function deleteKey(key) {
+  if (!confirm(`Delete "${key}"?`)) return;
+  try {
+    await apiFetch(`/api/redis/key/${encodeURIComponent(key)}`, { method: 'DELETE' });
+    toast(`Deleted "${key}"`, 'success');
+    selectedKey = null;
+    document.getElementById('viewer-panel').className = 'empty';
+    document.getElementById('viewer-panel').innerHTML =
+      '<div class="empty-icon">🗄️</div><span>Key deleted</span>';
+    keyMap.delete(key);
+    scheduleKeyListRender();
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function deleteHashField(key, field) {
+  try {
+    await apiFetch(`/api/redis/hash/${encodeURIComponent(key)}/${encodeURIComponent(field)}`, { method: 'DELETE' });
+    toast(`Removed field "${field}"`, 'success');
+    viewKey(key);
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function removeSetMember(key, member) {
+  try {
+    await apiFetch(`/api/redis/set/${encodeURIComponent(key)}/${encodeURIComponent(member)}`, { method: 'DELETE' });
+    toast(`Removed member "${member}"`, 'success');
+    viewKey(key);
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+async function removeZSetMember(key, member) {
+  try {
+    await apiFetch(`/api/redis/zset/${encodeURIComponent(key)}/${encodeURIComponent(member)}`, { method: 'DELETE' });
+    toast(`Removed member "${member}"`, 'success');
+    viewKey(key);
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+function showSetTtl(key) {
+  const sec = prompt('Set TTL in seconds (0 to remove):');
+  if (sec === null) return;
+  const n = parseInt(sec, 10);
+  if (isNaN(n)) return;
+  apiFetch(`/api/redis/key/${encodeURIComponent(key)}/expire`, {
+    method: 'POST', body: JSON.stringify({ seconds: n })
+  }).then(() => { toast('TTL updated', 'success'); viewKey(key); })
+    .catch(e => toast(e.message, 'error'));
+}
+
+// ── Write Forms ───────────────────────────────────────────────────────────────
+function selectType(type) {
+  document.querySelectorAll('.type-btn').forEach(b => b.classList.toggle('active', b.dataset.type === type));
+  ['string','hash','list','set','zset','stream'].forEach(t => {
+    document.getElementById(`form-${t}`).style.display = t === type ? 'block' : 'none';
+  });
+}
+
+// String
+function templateStr(tpl) {
+  const templates = {
+    counter: { key: 'counter:pageviews', value: '0', ttl: '0' },
+    session: { key: 'session:abc123', value: JSON.stringify({userId:42,role:'admin',exp:Date.now()+3600000}), ttl: '3600' },
+    config:  { key: 'config:max-connections', value: '100', ttl: '0' }
+  };
+  const t = templates[tpl];
+  document.getElementById('str-key').value = t.key;
+  document.getElementById('str-value').value = t.value;
+  document.getElementById('str-ttl').value = t.ttl;
+}
+async function writeString() {
+  const key = document.getElementById('str-key').value.trim();
+  const value = document.getElementById('str-value').value;
+  const ttl = parseInt(document.getElementById('str-ttl').value, 10) || 0;
+  if (!key) return toast('Key is required', 'error');
+  try {
+    await apiFetch('/api/redis/string', { method: 'POST', body: JSON.stringify({ key, value, ttl: ttl || undefined }) });
+    toast(`SET ${key}`, 'success');
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// Hash
+function addHashField(field='', val='') {
+  const row = document.createElement('div');
+  row.className = 'kv-row';
+  row.innerHTML = `<input type="text" placeholder="field" class="hf-field" value="${escHtml(field)}">
+    <input type="text" placeholder="value" class="hf-value" value="${escHtml(val)}">
+    <button class="remove-btn rm" onclick="removeKvRow(this)">✕</button>`;
+  document.getElementById('hash-fields').appendChild(row);
+}
+function removeKvRow(btn) { btn.closest('.kv-row').remove(); }
+function templateHash(tpl) {
+  document.getElementById('hash-fields').innerHTML = '';
+  const templates = {
+    user:    { key: 'user:42', fields: { name:'Alice Smith', email:'alice@example.com', age:'30', role:'admin', createdAt: new Date().toISOString() }},
+    product: { key: 'product:1001', fields: { name:'Widget Pro', price:'29.99', stock:'150', sku:'WGT-PRO-001' }},
+    session: { key: 'session:xyz789', fields: { userId:'42', ip:'127.0.0.1', ua:'Mozilla/5.0', lastSeen: new Date().toISOString() }}
+  };
+  const t = templates[tpl];
+  document.getElementById('hash-key').value = t.key;
+  Object.entries(t.fields).forEach(([f,v]) => addHashField(f, v));
+}
+async function writeHash() {
+  const key = document.getElementById('hash-key').value.trim();
+  if (!key) return toast('Key is required', 'error');
+  const fields = {};
+  document.querySelectorAll('#hash-fields .kv-row').forEach(row => {
+    const f = row.querySelector('.hf-field').value.trim();
+    const v = row.querySelector('.hf-value').value;
+    if (f) fields[f] = v;
+  });
+  if (!Object.keys(fields).length) return toast('Add at least one field', 'error');
+  try {
+    await apiFetch('/api/redis/hash', { method: 'POST', body: JSON.stringify({ key, fields }) });
+    toast(`HSET ${key}`, 'success');
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// List
+function templateList(tpl) {
+  const templates = {
+    queue: { key: 'queue:jobs', values: ['job:1001\njob:1002\njob:1003'] },
+    log:   { key: 'log:app', values: ['[INFO] Server started\n[WARN] High memory usage\n[ERROR] Connection timeout'] }
+  };
+  const t = templates[tpl];
+  document.getElementById('list-key').value = t.key;
+  document.getElementById('list-values').value = t.values[0];
+}
+async function writeList() {
+  const key = document.getElementById('list-key').value.trim();
+  const raw = document.getElementById('list-values').value.trim();
+  const direction = document.getElementById('list-dir').value;
+  if (!key) return toast('Key is required', 'error');
+  const values = raw.split('\n').map(v => v.trim()).filter(Boolean);
+  if (!values.length) return toast('Add at least one value', 'error');
+  try {
+    await apiFetch('/api/redis/list', { method: 'POST', body: JSON.stringify({ key, values, direction }) });
+    toast(`${direction === 'left' ? 'LPUSH' : 'RPUSH'} ${key} (${values.length} items)`, 'success');
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// Set
+function templateSet(tpl) {
+  const templates = {
+    tags:        { key: 'tags:article:42', members: 'redis\ncache\nnosql\nperformance' },
+    permissions: { key: 'permissions:user:42', members: 'read\nwrite\nadmin\nbilling' }
+  };
+  const t = templates[tpl];
+  document.getElementById('set-key').value = t.key;
+  document.getElementById('set-members').value = t.members;
+}
+async function writeSet() {
+  const key = document.getElementById('set-key').value.trim();
+  const raw = document.getElementById('set-members').value.trim();
+  if (!key) return toast('Key is required', 'error');
+  const members = raw.split('\n').map(v => v.trim()).filter(Boolean);
+  if (!members.length) return toast('Add at least one member', 'error');
+  try {
+    await apiFetch('/api/redis/set', { method: 'POST', body: JSON.stringify({ key, members }) });
+    toast(`SADD ${key} (${members.length} members)`, 'success');
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// Sorted Set
+function templateZset(tpl) {
+  const templates = {
+    leaderboard: { key: 'leaderboard:global', members: '5000 : alice\n4250 : bob\n3800 : carol\n2100 : dave' },
+    priority:    { key: 'queue:priority', members: '1 : critical-task\n5 : normal-task\n10 : low-priority-task' }
+  };
+  const t = templates[tpl];
+  document.getElementById('zset-key').value = t.key;
+  document.getElementById('zset-members').value = t.members;
+}
+async function writeZset() {
+  const key = document.getElementById('zset-key').value.trim();
+  const raw = document.getElementById('zset-members').value.trim();
+  if (!key) return toast('Key is required', 'error');
+  const members = raw.split('\n').map(line => {
+    const [s, ...rest] = line.split(':');
+    return { score: parseFloat(s.trim()), member: rest.join(':').trim() };
+  }).filter(m => !isNaN(m.score) && m.member);
+  if (!members.length) return toast('Invalid format. Use: score : member', 'error');
+  try {
+    await apiFetch('/api/redis/zset', { method: 'POST', body: JSON.stringify({ key, members }) });
+    toast(`ZADD ${key} (${members.length} members)`, 'success');
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// Stream
+function addStreamField(field='', val='') {
+  const row = document.createElement('div');
+  row.className = 'kv-row';
+  row.innerHTML = `<input type="text" placeholder="field" class="sf-field" value="${escHtml(field)}">
+    <input type="text" placeholder="value" class="sf-value" value="${escHtml(val)}">
+    <button class="remove-btn rm" onclick="removeKvRow(this)">✕</button>`;
+  document.getElementById('stream-fields').appendChild(row);
+}
+function templateStream(tpl) {
+  document.getElementById('stream-fields').innerHTML = '';
+  const templates = {
+    order:  { key: 'events:orders',  fields: { orderId:'ORD-1001', userId:'42', amount:'99.99', status:'pending', currency:'USD' }},
+    sensor: { key: 'events:sensors', fields: { deviceId:'sensor-01', temp:'23.4', humidity:'65', pressure:'1013.2', unit:'metric' }},
+    log:    { key: 'events:logs',    fields: { level:'INFO', service:'api-gateway', message:'Request received', traceId:'abc-123' }}
+  };
+  const t = templates[tpl];
+  document.getElementById('stream-key').value = t.key;
+  Object.entries(t.fields).forEach(([f,v]) => addStreamField(f, v));
+}
+async function writeStream() {
+  const key = document.getElementById('stream-key').value.trim();
+  if (!key) return toast('Key is required', 'error');
+  const fields = {};
+  document.querySelectorAll('#stream-fields .kv-row').forEach(row => {
+    const f = row.querySelector('.sf-field').value.trim();
+    const v = row.querySelector('.sf-value').value;
+    if (f) fields[f] = v;
+  });
+  if (!Object.keys(fields).length) return toast('Add at least one field', 'error');
+  try {
+    const r = await apiFetch('/api/redis/stream', { method: 'POST', body: JSON.stringify({ key, fields }) });
+    toast(`XADD ${key} → ${r.id}`, 'success');
+  } catch(e) { toast(e.message, 'error'); }
+}
+
+// ── Dashboard ─────────────────────────────────────────────────────────────────
+const typeColors = {
+  string: '#22d3ee', hash: '#a855f7', list: '#22c55e',
+  set: '#f97316', zset: '#eab308', stream: '#6366f1'
+};
+
+function updateTypeChart(keys) {
+  const counts = {};
+  // keys is now keyMap values: {type, lastEvent, seenAt}
+  keys.forEach(k => { if (k.type && k.type !== '?') counts[k.type] = (counts[k.type]||0) + 1; });
+  const max = Math.max(...Object.values(counts), 1);
+  const html = Object.entries(counts).sort((a,b) => b[1]-a[1]).map(([type,n]) => `
+    <div class="bar-row">
+      <div class="bar-label">${type}</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:${(n/max*100).toFixed(1)}%;background:${typeColors[type]||'#6366f1'}"></div>
+      </div>
+      <div class="bar-count">${n}</div>
+    </div>`).join('');
+  document.getElementById('type-chart').innerHTML = html || '<div style="color:var(--text-muted);font-size:.75rem">No keys yet</div>';
+}
+
+function updateOpsChart() {
+  const sorted = Object.entries(opCounts).sort((a,b) => b[1]-a[1]).slice(0, 8);
+  const max = Math.max(...sorted.map(e=>e[1]), 1);
+  const colors = { set:'#22d3ee', del:'#ef4444', expire:'#eab308', hset:'#a855f7', xadd:'#6366f1', lpush:'#22c55e', rpush:'#22c55e', sadd:'#f97316' };
+  const html = sorted.map(([op, n]) => `
+    <div class="bar-row">
+      <div class="bar-label">${op}</div>
+      <div class="bar-track">
+        <div class="bar-fill" style="width:${(n/max*100).toFixed(1)}%;background:${colors[op]||'#64748b'}"></div>
+      </div>
+      <div class="bar-count">${n}</div>
+    </div>`).join('');
+  document.getElementById('ops-chart').innerHTML = html || '<div style="color:var(--text-muted);font-size:.75rem">No operations yet</div>';
+}
+
+function tickSparkline() {
+  sparkData.push(sparkTick);
+  sparkTick = 0;
+  if (sparkData.length > 20) sparkData.shift();
+  renderSparkline();
+}
+
+function renderSparkline() {
+  const max = Math.max(...sparkData, 1);
+  const html = sparkData.map(v => {
+    const pct = (v / max * 100).toFixed(1);
+    return `<div class="spark-bar" style="height:${Math.max(pct,2)}%"></div>`;
+  }).join('');
+  document.getElementById('sparkline').innerHTML = html;
+}
+
+// ops/min rolling estimate
+let opMinHistory = [];
+setInterval(() => {
+  opMinHistory.push(sparkTick);
+  if (opMinHistory.length > 20) opMinHistory.shift();
+  const sum = opMinHistory.reduce((a,b) => a+b, 0);
+  const perMin = Math.round(sum * (60 / (opMinHistory.length * 3)));
+  document.getElementById('stat-ops-min').textContent = perMin;
+}, 3000);
+
+function updateDashboard() {
+  updateOpsChart();
+  renderSparkline();
+}
+
+// ── Raw Message Log ───────────────────────────────────────────────────────────
+const RAW_BUFFER_MAX = LOG_MAX;    // ring-buffer size (oldest evicted first)
+let _rawLog      = [];         // [{ seq, msg, raw, receivedAt }]
+let _rawSeq      = 0;
+let rawAutoScroll = true;
+let _rawTabActive = false;
+let _rawDirty     = false;     // new messages arrived while tab was inactive
+
+function pushRawMessages(msgs) {
+  for (const msg of msgs) {
+    _rawSeq++;
+    _rawLog.push({ seq: _rawSeq, msg, raw: JSON.stringify(msg, null, 2), receivedAt: Date.now() });
+  }
+  // Trim ring buffer
+  if (_rawLog.length > RAW_BUFFER_MAX) _rawLog.splice(0, _rawLog.length - RAW_BUFFER_MAX);
+  // Update badge on the tab
+  document.getElementById('raw-count-badge').textContent = _rawSeq;
+  if (_rawTabActive) renderRawLog();
+  else _rawDirty = true;
+}
+
+function renderRawLog() {
+  _rawDirty = false;
+  const container = document.getElementById('raw-log');
+  const q = (document.getElementById('raw-filter').value || '').toLowerCase();
+  const entries = q
+    ? _rawLog.filter(e => e.raw.toLowerCase().includes(q))
+    : _rawLog;
+
+  document.getElementById('raw-count').textContent =
+    `${entries.length} / ${_rawLog.length}`;
+
+  if (!entries.length) {
+    container.innerHTML = `<div style="padding:20px;text-align:center;color:var(--text-muted);font-size:.8rem">${q ? 'No messages match filter' : 'No messages yet'}</div>`;
+    return;
+  }
+
+  const frag = document.createDocumentFragment();
+  for (const e of entries) {
+    const div = document.createElement('div');
+    div.className = 'raw-entry';
+    div.dataset.seq = e.seq;
+
+    const typeBadge = rawTypeBadge(e.msg.type);
+    const eventChip = e.msg.event
+      ? `<span class="raw-event-chip">${escHtml(e.msg.event)}</span>` : '';
+    const keyChip = e.msg.key && e.msg.type === 'redis-key-event'
+      ? `<span class="raw-key-chip">${escHtml(e.msg.key)}</span>` : '';
+    const timeStr = new Date(e.receivedAt).toLocaleTimeString('en',
+      { hour12:false, hour:'2-digit', minute:'2-digit', second:'2-digit' });
+
+    div.innerHTML =
+      `<div class="raw-entry-header" onclick="this.closest('.raw-entry').classList.toggle('expanded')">` +
+        `<span class="raw-seq">#${e.seq}</span>` +
+        typeBadge + eventChip + keyChip +
+        `<span class="raw-time">${timeStr}</span>` +
+        `<button class="raw-copy-btn" onclick="event.stopPropagation();copyRaw(${e.seq})">copy</button>` +
+      `</div>` +
+      `<div class="raw-entry-body">${syntaxHighlightJson(e.raw, e.msg)}</div>`;
+    frag.appendChild(div);
+  }
+
+  container.innerHTML = '';
+  container.appendChild(frag);
+
+  if (rawAutoScroll) container.scrollTop = container.scrollHeight;
+}
+
+function rawTypeBadge(type) {
+  const cls = type === 'connected'           ? 'raw-type-connected'
+            : type === 'redis-key-event'     ? 'raw-type-key-event'
+            : type === 'redis-subscriber-error' ? 'raw-type-error'
+            : 'raw-type-other';
+  return `<span class="raw-type-badge ${cls}">${escHtml(type || '?')}</span>`;
+}
+
+function copyRaw(seq) {
+  const entry = _rawLog.find(e => e.seq === seq);
+  if (!entry) return;
+  navigator.clipboard.writeText(entry.raw)
+    .then(() => toast('Copied to clipboard', 'success'))
+    .catch(() => toast('Copy failed', 'error'));
+}
+
+function clearRawLog() {
+  _rawLog = []; _rawSeq = 0;
+  document.getElementById('raw-count-badge').textContent = 0;
+  renderRawLog();
+}
+
+// JSON syntax highlighter with per-field value colouring
+function syntaxHighlightJson(jsonStr, msg) {
+  // Values of well-known fields get special colour classes
+  const keyVal   = msg && msg.key   ? msg.key   : null;
+  const eventVal = msg && msg.event ? msg.event : null;
+  const typeVal  = msg && msg.type  ? msg.type  : null;
+
+  return jsonStr.replace(
+    /("(?:[^"\\]|\\.)*")(\s*:)?|(\btrue\b|\bfalse\b)|\bnull\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g,
+    (match, strToken, colon, boolToken, numToken) => {
+      const safe = escHtml(match);
+      if (colon !== undefined) {
+        // It's a JSON key
+        return `<span class="jk">${safe}</span>${escHtml(colon)}`;
+      }
+      if (boolToken) return `<span class="jb">${safe}</span>`;
+      if (match === 'null') return `<span class="jz">null</span>`;
+      if (numToken !== undefined) return `<span class="jn">${safe}</span>`;
+      // String value — check for special field values
+      const inner = match.slice(1, -1); // strip quotes
+      if (keyVal   && inner === keyVal)   return `<span class="jv-key">${safe}</span>`;
+      if (eventVal && inner === eventVal) return `<span class="jv-event">${safe}</span>`;
+      if (typeVal  && inner === typeVal)  return `<span class="jv-type">${safe}</span>`;
+      return `<span class="js">${safe}</span>`;
+    }
+  );
+}
+
+// ── Tabs ──────────────────────────────────────────────────────────────────────
+const TAB_NAMES = ['viewer', 'write', 'dashboard', 'raw'];
+function switchTab(name) {
+  document.querySelectorAll('.tab').forEach((t, i) =>
+    t.classList.toggle('active', TAB_NAMES[i] === name));
+  document.querySelectorAll('.tab-content').forEach((c, i) =>
+    c.classList.toggle('active', TAB_NAMES[i] === name));
+
+  _rawTabActive = (name === 'raw');
+  if (_rawTabActive && _rawDirty) renderRawLog();
+  if (name === 'dashboard') { updateTypeChart([...keyMap.values()]); updateOpsChart(); renderSparkline(); }
+}
+
+// ── Backend Connection management ─────────────────────────────────────────────
+let backendReachable = false;
+
+function setBackendTarget() {
+  document.getElementById('backend-target').textContent = backendHost || 'not set';
+}
+
+function openBackendModal() {
+  document.getElementById('backend-modal-error').style.display = 'none';
+  document.getElementById('backend-host').value = backendHost || 'localhost:8080';
+  document.getElementById('backend-modal-overlay').style.display = 'flex';
+  document.getElementById('backend-host').focus();
+}
+
+function closeBackendModal() {
+  document.getElementById('backend-modal-overlay').style.display = 'none';
+}
+
+async function submitBackendConnection() {
+  const raw    = document.getElementById('backend-host').value.trim()
+                   .replace(/^https?:\/\//, '')   // accept pasted URLs
+                   .replace(/\/+$/, '');          // strip trailing slashes
+  const errBox = document.getElementById('backend-modal-error');
+  const btn    = document.getElementById('backend-connect-btn');
+
+  errBox.style.display = 'none';
+  if (!raw) {
+    errBox.textContent = 'Backend host is required (e.g. localhost:8080).';
+    errBox.style.display = 'block';
+    return;
+  }
+  const candidate = raw.includes(':') ? raw : raw + ':8080';
+
+  btn.disabled = true;
+  btn.textContent = 'Checking…';
+  // Probe the backend with a real REST call before adopting the address, so a
+  // typo is caught here with a precise error instead of failing silently later.
+  const probeUrl = `http://${candidate}/api/connection`;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 5000);
+    let res;
+    try {
+      res = await fetch(probeUrl, { signal: controller.signal });
+    } catch (e) {
+      if (e.name === 'AbortError') {
+        throw new Error(`No response from ${probeUrl} within 5 seconds — the host resolves but nothing answered. ` +
+          `Check that the Quarkus backend is running there (mvn quarkus:dev) and that port ${candidate.split(':')[1]} is open.`);
+      }
+      throw new Error(describeNetworkFailure(probeUrl));
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) {
+      throw new Error(`Reached ${candidate}, but it does not look like the DataMon backend: ` +
+        `GET /api/connection returned HTTP ${res.status}. Is another application listening on that port?`);
+    }
+    const status = await res.json();
+
+    // Adopt the verified address
+    backendHost = candidate;
+    backendReachable = true;
+    storageSet('datamon.backendHost', backendHost);
+    setBackendTarget();
+    closeBackendModal();
+    toast(`Connected to backend at ${backendHost}`, 'success');
+    connectWs();
+
+    // Only now that the backend is confirmed reachable: deal with Redis.
+    setRedisTarget(status);
+    if (!status.configured) openRedisModal();
+  } catch (e) {
+    document.getElementById('backend-dot').className = 'error';
+    errBox.textContent = e.message;
+    errBox.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Connect to Backend';
+  }
+}
+
+// ── Redis Connection management ───────────────────────────────────────────────
+let redisConfigured = false;
+let _keysLoadedForTarget = null;   // "host:port" whose initial key load already ran
+
+function setRedisTarget(status) {
+  const dot   = document.getElementById('redis-dot');
+  const label = document.getElementById('redis-target');
+  redisConfigured = !!(status && status.configured);
+  if (redisConfigured) {
+    dot.className = 'connected';
+    label.textContent = `${status.host}:${status.port}`;
+    label.title = `Monitoring ${status.host}:${status.port} (auth: ${status.authMode || 'none'})`;
+    // First time we see this Redis target: preload its 50 most recent keys
+    const target = `${status.host}:${status.port}`;
+    if (_keysLoadedForTarget !== target) {
+      _keysLoadedForTarget = target;
+      loadRecentKeys(50, true);
+    }
+  } else {
+    dot.className = '';
+    label.textContent = 'not connected';
+    label.title = '';
+    _keysLoadedForTarget = null;
+  }
+}
+
+// Fetches the N most recently active keys (OBJECT IDLETIME ranking) from the
+// backend and merges them into the key list. Live WebSocket events always
+// take precedence: a key already present keeps its event-derived info.
+async function loadRecentKeys(limit = 500, silent = false) {
+  if (!redisConfigured) {
+    toast('Cannot load keys: the backend has no Redis connection. Open the Redis dialog (top bar) and connect first.', 'error');
+    return;
+  }
+  const btn = document.getElementById('keys-refresh-btn');
+  btn.disabled = true;
+  try {
+    const d = await apiFetch(`/api/redis/recent?limit=${limit}`);
+    const now = Date.now();
+    d.keys.forEach((k, i) => {
+      if (!keyMap.has(k.key)) {
+        // Descending pseudo-timestamps preserve the server's most-recent-first
+        // order; real events (fresher timestamps) still sort above these.
+        keyMap.set(k.key, { type: k.type, lastEvent: 'loaded', seenAt: now - i });
+      }
+    });
+    scheduleKeyListRender();
+    if (!silent || d.keys.length > 0) {
+      let note = `Loaded ${d.keys.length} keys from Redis (most recently active first)`;
+      if (d.truncated) note += ` — database has more than ${d.scanned} keys; ranking covers the first ${d.scanned} scanned`;
+      if (d.idleUnavailable) note += ' — recency unavailable for some keys (LFU eviction policy), shown last';
+      toast(note, 'success');
+    }
+  } catch (e) {
+    toast(`Failed to load keys from Redis: ${e.message}`, 'error');
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+// Fetch the backend's current Redis target. When openIfUnset is true and no
+// endpoint is configured yet, prompt the user with the connection dialog.
+async function refreshRedisStatus(openIfUnset = false) {
+  try {
+    const status = await apiFetch('/api/connection');
+    backendReachable = true;
+    setRedisTarget(status);
+    if (!status.configured && openIfUnset) openRedisModal();
+  } catch (e) {
+    backendReachable = false;
+    // Backend unreachable — leave the Redis label as-is; the WebSocket close
+    // handler and Backend dialog surface the root cause.
+  }
+}
+
+function openRedisModal() {
+  // The Redis endpoint can only be set through a reachable backend.
+  if (!backendHost || (!wsConnected && !backendReachable)) {
+    toast('The Quarkus backend is not connected yet — set its address first. ' +
+          'The Redis endpoint is configured through the backend, so the backend must be reachable before Redis can be set.', 'error');
+    openBackendModal();
+    return;
+  }
+  document.getElementById('redis-modal-error').style.display = 'none';
+  document.getElementById('redis-modal-overlay').style.display = 'flex';
+  document.getElementById('redis-host').focus();
+}
+
+function closeRedisModal() {
+  document.getElementById('redis-modal-overlay').style.display = 'none';
+}
+
+async function submitRedisConnection() {
+  const host     = document.getElementById('redis-host').value.trim()
+                     .replace(/^rediss?:\/\//, '');   // accept redis:// URLs, keep the host part
+  const port     = parseInt(document.getElementById('redis-port').value, 10);
+  const username = document.getElementById('redis-username').value.trim();
+  const password = document.getElementById('redis-password').value;
+  const errBox   = document.getElementById('redis-modal-error');
+  const btn      = document.getElementById('redis-connect-btn');
+
+  errBox.style.display = 'none';
+  if (!host) {
+    errBox.textContent = 'Host is required';
+    errBox.style.display = 'block';
+    return;
+  }
+  if (isNaN(port) || port < 1 || port > 65535) {
+    errBox.textContent = 'Port must be a number between 1 and 65535';
+    errBox.style.display = 'block';
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = 'Connecting…';
+  try {
+    const status = await apiFetch('/api/connection', {
+      method: 'POST',
+      body: JSON.stringify({ host, port, username, password })
+    });
+    setRedisTarget(status);
+    closeRedisModal();
+    toast(`Monitoring Redis at ${status.host}:${status.port}`, 'success');
+    // The backend broadcasts redis-target-changed, which resets session state
+    // in every connected tab (including this one).
+  } catch (e) {
+    document.getElementById('redis-dot').className = 'error';
+    errBox.textContent = e.message + redisErrorHint(e.message);
+    errBox.style.display = 'block';
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Connect to Redis';
+  }
+}
+
+// Clear all per-database UI state when monitoring moves to another endpoint.
+function handleRedisTargetChanged(msg) {
+  keyMap.clear();
+  _keysLoadedForTarget = null;   // force a fresh 50-key preload for the new target
+  selectedKey = null;
+  opCounts = {};
+  sparkData = new Array(20).fill(0);
+  sparkTick = 0;
+  totalEvents = 0;
+  document.getElementById('stat-events').textContent = 0;
+  document.getElementById('event-count-badge').textContent = 0;
+  document.getElementById('event-count').textContent = '0 events';
+  const viewer = document.getElementById('viewer-panel');
+  viewer.className = 'empty';
+  viewer.innerHTML = '<div class="empty-icon">🗄️</div><span>Select a key to inspect its value</span>';
+  scheduleKeyListRender();
+  updateDashboard();
+  refreshRedisStatus();
+  toast(msg.key || 'Redis monitoring target changed', 'success');
+}
+
+// Close the active modal on Escape, submit it on Enter
+document.addEventListener('keydown', e => {
+  const backendOpen = document.getElementById('backend-modal-overlay').style.display !== 'none';
+  const redisOpen   = document.getElementById('redis-modal-overlay').style.display !== 'none';
+  if (backendOpen) {
+    if (e.key === 'Escape') closeBackendModal();
+    if (e.key === 'Enter') submitBackendConnection();
+  } else if (redisOpen) {
+    if (e.key === 'Escape') closeRedisModal();
+    if (e.key === 'Enter') submitRedisConnection();
+  }
+});
+
+// ── Init ─────────────────────────────────────────────────────────────────────
+renderSparkline();
+setBackendTarget();
+if (backendHost) {
+  // Returning visitor: reconnect to the remembered backend automatically.
+  connectWs();
+} else {
+  // First start: ask for the Quarkus backend address before anything else.
+  openBackendModal();
+}
+</script>
+</body>
+</html>
