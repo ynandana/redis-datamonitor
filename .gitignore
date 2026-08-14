@@ -62,3 +62,7 @@ Desktop.ini
 *.swp
 *.swo
 
+
+# Local deployment notes (not tracked)
+README-Howto_Install-Caddy.txt
+README_HowToDeploy_NativeQuarkus.txt
